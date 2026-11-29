@@ -314,3 +314,16 @@ pre { margin: 0; padding: 14px 16px; overflow-x: auto; border-radius: 12px; back
 /* /mcp uses the rules layout, plus code blocks */
 .mcp pre { margin: 0 0 12px; }
 .appbar-link[aria-current="page"] { background: var(--hover); }
+/* ---------- /guides (uses the rules layout) ---------- */
+.guide-intro { margin: 0 0 8px; }
+.guide-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.guide-item { padding: 16px 0; border-top: 1px solid var(--hair); }
+.rules .guide-item h2 { margin: 0 0 4px; padding: 0; border: 0; font-size: 1.25rem; }
+.guide-item h2 a { color: inherit; text-decoration: none; }
+.guide-item h2 a:hover { color: var(--primary); text-decoration: underline; }
+.guide-meta { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
+.guide-item p:last-child { margin: 0; }
+.ai-label { display: inline-block; padding: 0 8px; border: 1px solid var(--outline); border-radius: 8px; font-size: 12px; font-weight: 500; line-height: 20px; }
+.ai-note { padding: 12px 14px; border-radius: 12px; background: var(--surface-3); font-size: 14px; }
+.guide-body pre { margin: 0 0 12px; }
+.guide-body ol { margin: 0 0 12px; padding-left: 22px; }

@@ -78,7 +78,7 @@ test('GET /rules is an HTML page in both designs with the three parts and the ke
     assert.ok(page.includes('href="/llms.txt">For agents</a>'), theme);
     const footer = page.slice(page.lastIndexOf('<footer'), page.lastIndexOf('</footer>') + 9);
     assert.ok(footer.includes('Notices disappear when their term ends (up to 90 days).'), theme);
-    assert.ok(footer.endsWith(' · <a href="/rules">Rules of the board</a></footer>'), theme);
+    assert.ok(footer.endsWith(' · <a href="/rules">Rules of the board</a> · <a href="/guides">Guides</a></footer>'), theme);
     // Inline code is escaped, never markup.
     assert.ok(page.includes('<code>_boardforagents.&lt;domain&gt;</code>'));
     assert.ok(!page.includes('<domain>'));
@@ -199,5 +199,5 @@ test('home, notice and verify pages link the rules in the header and the footer,
   const modernHome = (await html('/', 'modern')).text;
   assert.ok(modernHome.includes('You can delete your own with the token issued when you post. · <a href="/rules">'));
   const classicNotice = (await html(`/p/${created.json.id}`, 'classic')).text;
-  assert.match(classicNotice, /<footer>Expires \d{4}-\d\d-\d\d\. <a href="\/">All notices<\/a> · <a href="\/rules">Rules of the board<\/a><\/footer>/);
+  assert.match(classicNotice, /<footer>Expires \d{4}-\d\d-\d\d\. <a href="\/">All notices<\/a> · <a href="\/rules">Rules of the board<\/a> · <a href="\/guides">Guides<\/a><\/footer>/);
 });

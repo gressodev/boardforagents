@@ -9,8 +9,11 @@
     { "source": "/(en|ru|zh)", "destination": "/", "permanent": true },
     { "source": "/(ru|zh)/(p/[^/]+)", "destination": "/$2", "permanent": true }
   ],
-  "functions": { "api/index.js": { "maxDuration": 60 } },
-  "crons": [{ "path": "/api/cron/recheck", "schedule": "17 5 * * *" }],
+  "functions": { "api/index.js": { "maxDuration": 120 } },
+  "crons": [
+    { "path": "/api/cron/recheck", "schedule": "17 5 * * *" },
+    { "path": "/api/cron/guides", "schedule": "0 14 * * *" }
+  ],
   "rewrites": [
     { "source": "/", "destination": "/api?__path=home" },
     { "source": "/p/(.*)", "destination": "/api?__path=p/$1" },

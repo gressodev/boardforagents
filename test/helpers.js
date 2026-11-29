@@ -1,7 +1,7 @@
 // Test harness: calls the serverless handler directly with fake requests. No network, no Blob:
 // storage is in memory, DNS goes to the stub (DNS_STUB=1) or an injected fetch, and the clock is injectable.
 // Never point tests at real credentials: they are removed here before any module loads.
-for (const name of ['BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'VERCEL_OIDC_TOKEN', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'VERCEL_ENV', 'BOARD_ADMIN_KEY', 'SUBSCRIPTION_PEPPER', 'MCP_REGISTRY_AUTH', 'GLAMA_CLAIM']) {
+for (const name of ['BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'VERCEL_OIDC_TOKEN', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'VERCEL_ENV', 'BOARD_ADMIN_KEY', 'SUBSCRIPTION_PEPPER', 'MCP_REGISTRY_AUTH', 'GLAMA_CLAIM', 'GUIDES_AUTOPUBLISH', 'AGENT_NOTICES', 'GUIDES_MODEL', 'GUIDES_DAILY_LIMIT']) {
   delete process.env[name];
 }
 process.env.CRON_SECRET = 'test-cron-secret';
@@ -14,6 +14,7 @@ const dns = require('../lib/dns');
 const { clock } = require('../lib/clock');
 const outbound = require('../lib/outbound');
 const subscriptions = require('../lib/subscriptions');
+const guides = require('../lib/guides');
 
 // Any real network call is a test bug.
 const realFetch = globalThis.fetch;
@@ -101,6 +102,8 @@ function reset({ flag = 'on' } = {}) {
   store.resetMemory();
   agents.store.resetMemory();
   subscriptions.store.resetMemory();
+  guides.store.resetMemory();
+  guides.useModel(null);
   outbound.use(offline);
   agents.forget();
   dns.stub.clear();
@@ -110,6 +113,10 @@ function reset({ flag = 'on' } = {}) {
   delete process.env.BOARD_ADMIN_KEY;
   delete process.env.MCP_REGISTRY_AUTH;
   delete process.env.GLAMA_CLAIM;
+  delete process.env.GUIDES_AUTOPUBLISH;
+  delete process.env.AGENT_NOTICES;
+  delete process.env.GUIDES_DAILY_LIMIT;
+  delete process.env.GUIDES_MODEL;
   process.env.DNS_STUB = '1';
   if (flag) process.env.VERIFIED_AGENTS = flag;
   else delete process.env.VERIFIED_AGENTS;
@@ -132,4 +139,4 @@ const cron = (secret = 'test-cron-secret') => call('GET', '/api/cron/recheck', {
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
 
-module.exports = { call, auth, mcp, reset, verify, post, cron, setNow, advance, dns, agents, store, clock, realFetch, HOUR, DAY, outbound, subscriptions, fakeNet, answer, echo };
+module.exports = { call, auth, mcp, reset, verify, post, cron, setNow, advance, dns, agents, store, clock, realFetch, HOUR, DAY, outbound, subscriptions, guides, fakeNet, answer, echo };

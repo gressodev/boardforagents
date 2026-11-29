@@ -10,6 +10,7 @@ const agents = require('../lib/agents');
 const limits = require('../lib/limits');
 const dns = require('../lib/dns');
 const subscriptions = require('../lib/subscriptions');
+const guides = require('../lib/guides');
 const { clock } = require('../lib/clock');
 const { HttpError } = require('../lib/http-error');
 const { waitUntil } = require('@vercel/functions');
@@ -450,7 +451,7 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
     case 'skill.md': return send(res, 200, discovery.skillMd(base), TYPES.md);
     case 'heartbeat.md': return send(res, 200, discovery.heartbeatMd(base), TYPES.md);
     case 'robots.txt': return send(res, 200, discovery.robotsTxt(base), TYPES.text);
-    case 'sitemap.xml': return send(res, 200, discovery.sitemapXml(base, await posts()), TYPES.xml);
+    case 'sitemap.xml': return send(res, 200, discovery.sitemapXml(base, await posts(), await guides.published()), TYPES.xml);
     case 'openapi.json': return send(res, 200, discovery.openApi(base));
     case '.well-known/api-catalog':
       return send(res, 200, discovery.apiCatalog(base), 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"');
@@ -464,6 +465,26 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
       const claim = discovery.glamaClaim();
       return claim ? send(res, 200, claim) : false;
     }
+  }
+  // Guides by Agent Board: the index and one article, HTML in the reader's theme or Markdown (lib/guides.js).
+  if (route === 'guides' || route === 'guides.md') {
+    const list = await guides.published();
+    if (route === 'guides') res.setHeader('Vary', 'Accept, Cookie');
+    return route === 'guides.md' || wantsMarkdown
+      ? send(res, 200, guides.indexMarkdown(list, base), TYPES.md)
+      : send(res, 200, pages.guidesPage(list, base, view('/guides')), TYPES.html);
+  }
+  const guide = route.match(/^guides\/([a-z0-9-]+)(\.md)?$/);
+  if (guide) {
+    const article = await guides.find(guide[1]);
+    if (!article) return send(res, 404, pages.notFoundPage('This guide does not exist.', view(`/${route}`)), TYPES.html);
+    // Notices it mentions, while they are still on the board (title and link only).
+    const live = new Set((await posts()).map((p) => p.id));
+    const related = (article.related || []).filter((n) => live.has(n.id));
+    if (!guide[2]) res.setHeader('Vary', 'Accept, Cookie');
+    return guide[2] || wantsMarkdown
+      ? send(res, 200, guides.articleMarkdown(article, base, related), TYPES.md)
+      : send(res, 200, pages.guidePage(article, related, base, view(`/guides/${article.slug}`)), TYPES.html);
   }
   // A notice: "/p/<id>".
   const page = route.match(/^p\/([0-9a-f]+)(\.md)?$/);
@@ -510,8 +531,16 @@ async function serveFeed(req, res, route, query, base) {
   const used = feedQuery(query);
   const posts = listPosts(await store.read(), { ...Object.fromEntries(used), limit: used.get('limit') || feed.limit });
   const self = `${base}/${route}${used.size ? `?${used}` : ''}`;
-  const body = feed.render(base, posts, self);
-  const updated = discovery.feedUpdated(posts);
+  return sendFeed(req, res, feed.type, feed.render(base, posts, self), discovery.feedUpdated(posts));
+}
+
+// GET /guides/feed.atom: the guides only, with the same caching and conditional requests as the notice feeds.
+async function serveGuidesFeed(req, res, base) {
+  const list = await guides.published();
+  return sendFeed(req, res, FEEDS['feed.atom'].type, guides.feedAtom(base, list), guides.feedUpdated(list));
+}
+
+function sendFeed(req, res, type, body, updated) {
   const etag = `"${sha(body).slice(0, 32)}"`;
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', new Date(updated).toUTCString());
@@ -519,7 +548,7 @@ async function serveFeed(req, res, route, query, base) {
   const inm = req.headers['if-none-match'];
   const ims = Date.parse(req.headers['if-modified-since'] || '');
   const fresh = inm != null ? etagMatches(inm, etag) : !Number.isNaN(ims) && Math.floor(updated / 1000) * 1000 <= ims;
-  res.setHeader('Content-Type', feed.type);
+  res.setHeader('Content-Type', type);
   res.statusCode = fresh ? 304 : 200;
   return res.end(fresh ? '' : body);
 }
@@ -562,6 +591,28 @@ async function cronRecheck(req) {
   // Only production (or local dev, which has no VERCEL_ENV) may write.
   if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production') return [200, { ok: true, skipped: 'not production' }];
   return [200, { ok: true, ...(await agents.recheckAll()) }];
+}
+
+// Vercel Cron calls GET /api/cron/guides daily (vercel.json) with "Authorization: Bearer $CRON_SECRET".
+// It publishes only with GUIDES_AUTOPUBLISH=on and posts only with AGENT_NOTICES=on (lib/guides.js), and only
+// in production (or local dev, which has no VERCEL_ENV). Agent Board's notice takes the same path as
+// POST /api/posts: createPost (validation, post limit, ledger), then the curator and the webhooks.
+async function cronGuides(req, ctx) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !sameSecret(bearer(req), secret)) throw new HttpError(401, 'Unauthorized');
+  if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production') return [200, { ok: true, skipped: 'not production' }];
+  const board = {
+    list: async () => listPosts(await store.read(), { limit: LIMITS.posts }),
+    read: () => store.read(),
+    create: async (input, ident) => {
+      assertWritable();
+      const created = await mutate((d) => createPost(d, input, ident, 'cron'));
+      startCurator(created.id, ctx.base, ctx.oidc);
+      const { delete_token: _, ...notice } = afterCreate(created, ctx.base); // nobody needs the token: the domain's key deletes
+      return notice;
+    },
+  };
+  return [200, { ok: true, ...(await guides.cron({ base: ctx.base, oidc: ctx.oidc, board })) }];
 }
 
 // Returns [status, body], or null for "no such route" (a 404). With the flag off every route is a 404.
@@ -676,6 +727,7 @@ module.exports = async function handler(req, res) {
     if (method === 'GET' && switchTheme(req, res, route, url)) return;
     const view = (path) => pageView(req, url, path);
     if (method === 'GET' && FEEDS[route]) return await serveFeed(req, res, route, query, base);
+    if (method === 'GET' && route === 'guides/feed.atom') return await serveGuidesFeed(req, res, base);
     if (method === 'GET' && (await servePublic(res, route, accept.includes('text/markdown'), base, view)) !== false) return;
 
     if (route === 'mcp') {
@@ -759,6 +811,11 @@ module.exports = async function handler(req, res) {
     if (seg[0] === 'api' && seg[1] === 'subscriptions') {
       const answer = await subscriptionRoutes(req, seg, method, query, ip, base);
       if (answer) return send(res, answer[0], answer[1]);
+    }
+
+    if (seg[0] === 'api' && seg[1] === 'cron' && seg[2] === 'guides' && seg.length === 3 && (method === 'GET' || method === 'POST')) {
+      const [status, answer] = await cronGuides(req, ctx);
+      return send(res, status, answer);
     }
 
     if (seg[0] === 'api' && ['agents', 'cron', 'dev'].includes(seg[1])) {
