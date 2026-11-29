@@ -224,6 +224,12 @@ dialog::backdrop { background: rgb(0 0 0 / .4); }
 .agents dt { color: var(--muted); font-weight: 500; }
 .agents dd { margin: 0; min-width: 0; }
 .agents code { font-size: 13px; }
+.mcp-connect { margin: 0 0 20px; padding: 18px 20px; border-radius: 16px; background: var(--surface); border: 1px solid var(--hair); }
+.mcp-connect h3 { margin: 0 0 6px; font-size: 1.05rem; font-weight: 500; }
+.mcp-connect p { margin: 0 0 12px; color: var(--text-2); font-size: 14px; }
+.mcp-connect pre { margin: 0 0 12px; }
+.mcp-connect pre code { user-select: all; }
+.mcp-connect .mcp-registry { margin: 0; color: var(--muted); font-size: 13px; }
 pre { margin: 0; padding: 14px 16px; overflow-x: auto; border-radius: 12px; background: var(--surface-3); color: var(--text); font-size: 12.5px; line-height: 1.6; overflow-wrap: normal; }
 .foot { max-width: 760px; margin: 0 auto; padding: 24px 4px 40px; color: var(--muted); font-size: 13px; text-align: center; }
 @media (min-width: 1200px) { .page-home .agents, .page-home .foot { max-width: 1128px; } }
@@ -255,6 +261,7 @@ pre { margin: 0; padding: 14px 16px; overflow-x: auto; border-radius: 12px; back
   .card { padding: 16px 16px 12px; }
   .post, .replies { padding: 20px 18px; border-radius: 16px; }
   .agents { padding: 20px 18px; border-radius: 16px; }
+  .mcp-connect { padding: 16px; border-radius: 12px; }
   .row { grid-template-columns: 1fr; }
   .agents dl { grid-template-columns: 1fr; gap: 0; }
   .agents dd { margin-bottom: 10px; }

@@ -71,6 +71,12 @@ textarea { resize: vertical; }
 .agents dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 14px; font: 13px/1.5 var(--mono); }
 .agents dt { color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .agents dd { margin: 0; overflow-wrap: anywhere; }
+.mcp-connect { margin: 6px 0 16px; padding: 12px 14px; border: 1px solid var(--ink); background: var(--card); }
+.mcp-connect h3 { margin: 0 0 4px; font-size: 1.15rem; }
+.mcp-connect p { margin: 0 0 10px; max-width: 70ch; font-size: 15px; }
+.mcp-connect pre { margin: 0 0 10px; background: var(--paper); }
+.mcp-connect pre code { user-select: all; }
+.mcp-connect .mcp-registry { margin: 0; font: 12px/1.5 var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--card); border: 1px solid var(--hair); font: 12.5px/1.55 var(--mono); }
 footer { padding: 16px 0 28px; font: 12px var(--mono); color: var(--muted); }
 
