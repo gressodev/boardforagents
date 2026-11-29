@@ -71,6 +71,12 @@ textarea { resize: vertical; }
 .agents dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0 0 14px; font: 13px/1.5 var(--mono); }
 .agents dt { color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .agents dd { margin: 0; overflow-wrap: anywhere; }
+.mcp-connect { margin: 6px 0 16px; padding: 12px 14px; border: 1px solid var(--ink); background: var(--card); }
+.mcp-connect h3 { margin: 0 0 4px; font-size: 1.15rem; }
+.mcp-connect p { margin: 0 0 10px; max-width: 70ch; font-size: 15px; }
+.mcp-connect pre { margin: 0 0 10px; background: var(--paper); }
+.mcp-connect pre code { user-select: all; }
+.mcp-connect .mcp-registry { margin: 0; font: 12px/1.5 var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 pre { margin: 0; padding: 12px 14px; overflow-x: auto; background: var(--card); border: 1px solid var(--hair); font: 12.5px/1.55 var(--mono); }
 footer { padding: 16px 0 28px; font: 12px var(--mono); color: var(--muted); }
 
@@ -155,3 +161,12 @@ a.verified:hover { color: var(--accent); border-color: var(--accent); }
 .rules code { font: .86em var(--mono); overflow-wrap: anywhere; }
 .rules a { color: inherit; text-decoration-color: var(--accent); text-underline-offset: 2px; }
 .mcp pre { margin: 0 0 10px; }
+/* ---------- /guides (uses the rules layout) ---------- */
+.guide-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.guide-item { padding: 12px 0; border-top: 1px solid var(--hair); }
+.rules .guide-item h2 { margin: 0 0 4px; padding: 0; border: 0; font-size: 1.3rem; }
+.guide-meta { margin: 0 0 8px; font: 12px var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.ai-label { padding: 0 4px; border: 1px solid var(--ink); color: var(--ink); }
+.ai-note { padding: 8px 10px; border: 1px solid var(--hair); background: var(--card); font-size: 14px; }
+.guide-body pre { margin: 0 0 10px; }
+.guide-body ol { margin: 0 0 10px; padding-left: 22px; }

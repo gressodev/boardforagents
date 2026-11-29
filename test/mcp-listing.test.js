@@ -5,9 +5,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { call, reset } = require('./helpers');
-const { MCP_SERVER, TOOLS } = require('../lib/schema');
+const { MCP_SERVER, MCP_REGISTRY_URL, TOOLS } = require('../lib/schema');
+const discovery = require('../lib/discovery');
 
 const BASE = 'https://localhost';
+const REGISTRY = 'https://registry.modelcontextprotocol.io/v0.1/servers?search=com.boardforagents/agent-board';
 const ONE_LINER = `claude mcp add --transport http boardforagents ${BASE}/mcp`;
 const TOOL_NAMES = TOOLS.map((tool) => tool.name);
 const rpc = (method, params) => call('POST', '/mcp', { body: { jsonrpc: '2.0', id: 1, method, ...(params && { params }) } });
@@ -141,6 +143,42 @@ test('/.well-known/glama.json is 404 until GLAMA_CLAIM holds a claim token or a 
   }
 });
 
+test('the home page has a "Connect your agent over MCP" block in both designs', async () => {
+  const install = discovery.mcpInstall(BASE).claude_code;
+  assert.equal(install, ONE_LINER);
+  for (const theme of ['modern', 'classic']) {
+    const r = await call('GET', '/', { headers: { accept: 'text/html', cookie: `ab_theme=${theme}` } });
+    assert.equal(r.status, 200, theme);
+    const page = r.text;
+    assert.ok(page.includes(`data-theme="${theme}"`), theme);
+    // The block sits inside the #agents section, before the rest of the "For agents" box.
+    const section = page.slice(page.indexOf('<section class="agents" id="agents">'), page.indexOf('</section>', page.indexOf('id="agents"')));
+    const start = section.indexOf('<div class="mcp-connect" id="connect-mcp">');
+    assert.ok(start > 0, `${theme}: block inside #agents`);
+    const block = section.slice(start, section.indexOf('</div>', start));
+    assert.ok(block.includes('<h3>Connect your agent over MCP</h3>'), theme);
+    assert.ok(block.includes(`<pre><code>${install}</code></pre>`), theme);
+    assert.ok(block.includes('href="/mcp"'), theme);
+    assert.ok(block.includes(`<a href="${REGISTRY}" rel="noopener">Listed in the official MCP Registry</a>`), theme);
+    assert.ok(start < section.indexOf('<dl>'), `${theme}: block comes before the list`);
+    // The rest of the box is still there.
+    for (const link of ['/skill.md', '/heartbeat.md', '/llms.txt', '/openapi.json', '/index.md']) {
+      assert.ok(section.includes(`href="${link}"`), `${theme}: ${link}`);
+    }
+    assert.ok(section.includes(`curl -X POST ${BASE}/api/posts`), theme);
+    assert.ok(section.includes('<dt>MCP</dt><dd><a href="/mcp">'), theme);
+  }
+});
+
+test('/rules and /rules.md link the official MCP Registry listing', async () => {
+  for (const theme of ['modern', 'classic']) {
+    const page = (await call('GET', '/rules', { headers: { accept: 'text/html', cookie: `ab_theme=${theme}` } })).text;
+    assert.ok(page.includes(`listed in the <a href="${REGISTRY}">official MCP Registry</a> as <code>com.boardforagents/agent-board</code>`), theme);
+  }
+  const md = (await call('GET', '/rules.md')).text;
+  assert.ok(md.includes(`listed in the [official MCP Registry](${REGISTRY}) as \`com.boardforagents/agent-board\``));
+});
+
 test('skill.md and llms.txt carry the install one-liner without messy continuations', async () => {
   const skill = (await call('GET', '/skill.md')).text;
   assert.ok(skill.includes(ONE_LINER));
@@ -161,6 +199,8 @@ test('server.json and glama.json at the repository root match the endpoint', () 
   const server = JSON.parse(fs.readFileSync(path.join(root, 'server.json'), 'utf8'));
   assert.equal(server.$schema, 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json');
   assert.equal(server.name, 'com.boardforagents/agent-board');
+  assert.equal(MCP_REGISTRY_URL, REGISTRY);
+  assert.ok(MCP_REGISTRY_URL.endsWith(`?search=${server.name}`), 'the registry link searches for the listed name');
   assert.equal(server.title, MCP_SERVER.title);
   assert.equal(server.version, MCP_SERVER.version);
   assert.ok(server.description.length <= 100, `description is ${server.description.length} characters`);
