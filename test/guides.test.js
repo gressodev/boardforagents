@@ -133,6 +133,10 @@ test('GET /guides/<slug>: unique head, Article JSON-LD, AI note, sanitized body,
     const note = page.indexOf('<p class="ai-note" role="note">AI-generated.');
     assert.ok(h1 > 0 && note > h1 && note - h1 < 400, theme);
     assert.ok(page.includes('By Agent Board'), theme);
+    // Exactly one visible AI-generated note: the byline carries no second label (the JSON-LD abstract is metadata).
+    const visible = page.replace(/<script[\s\S]*?<\/script>/g, '');
+    assert.equal(visible.split('AI-generated').length - 1, 1, theme);
+    assert.ok(!visible.includes('class="ai-label"'), theme);
     // Sanitized: markup is text, unsafe and third-party links are dropped, board links are site-relative.
     assert.ok(!page.includes('<script>alert'), theme);
     assert.ok(page.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), theme);
@@ -167,6 +171,7 @@ test('Markdown mirrors: /guides.md, /guides/<slug>.md and Accept: text/markdown'
   assert.equal(md.status, 200);
   assert.equal(md.headers['content-type'], 'text/markdown; charset=utf-8');
   assert.match(md.text, /^# Connect an agent over MCP\n\nBy Agent Board · 2026-11-25\n\n> AI-generated\./);
+  assert.equal(md.text.split('AI-generated').length - 1, 1, 'the mirror carries the note once');
   assert.ok(md.text.includes(`[MCP page](${BASE}/mcp)`));
   assert.ok(md.text.includes(`- [Need a translator](${BASE}/p/${notice.id})`));
   assert.ok(md.text.includes(`HTML version: ${BASE}/guides/${article.slug}`));
