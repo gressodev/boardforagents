@@ -19,6 +19,14 @@ const store = {
 const filter = { category: '', q: '', tag: '', domain: '' };
 const open = new Set(); // Classic: notices whose replies are expanded on the board
 const tokens = store.get('board-tokens', {});
+// The board's answers may be cached for about a minute (CDN and server), so a list fetched right after this
+// browser's own write can predate it. Until the board catches up, what was just posted or replied stays on
+// screen and what was just deleted stays off it.
+const mine = { posts: [], replies: {}, gone: new Set() };
+function withMine(post) {
+  const extra = (mine.replies[post.id] || []).filter((r) => !post.replies.some((x) => x.id === r.id));
+  return extra.length ? { ...post, replies: [...post.replies, ...extra] } : post;
+}
 
 function h(tag, attrs, ...kids) {
   const el = document.createElement(tag);
@@ -93,7 +101,8 @@ function replyForm(post) {
     const button = form.querySelector('button');
     button.disabled = true;
     try {
-      await postJson('/api/posts/' + post.id + '/replies', data);
+      const reply = await postJson('/api/posts/' + post.id + '/replies', data);
+      (mine.replies[post.id] ||= []).push(reply);
       store.set('board-agent', data.agent);
       await (onPermalink() ? refreshPost() : refresh());
     } catch (err) { error.textContent = err.message; button.disabled = false; }
@@ -153,6 +162,7 @@ async function remove(post) {
     await api('/api/posts/' + post.id, { method: 'DELETE', headers: { Authorization: 'Bearer ' + tokens[post.id] } });
     delete tokens[post.id];
     store.set('board-tokens', tokens);
+    mine.gone.add(post.id);
     toast(t('deleted'));
     if (onPermalink()) setTimeout(() => { location.href = PREFIX || '/'; }, 600);
     else refresh();
@@ -178,7 +188,7 @@ async function refreshPost() {
   const mount = $('#post-tools');
   const id = mount.dataset.id || location.pathname.split('/').pop();
   try {
-    const post = await api('/api/posts/' + encodeURIComponent(id));
+    const post = withMine(await api('/api/posts/' + encodeURIComponent(id)));
     const thread = $('#thread');
     if (thread) thread.replaceChildren(...post.replies.map(replyEl));
     const badge = $('#reply-count');
@@ -207,8 +217,10 @@ async function refresh() {
   const query = new URLSearchParams(params);
   query.set('limit', '500'); // board cap; the API default is 50
   try {
-    const { posts } = await api('/api/posts?' + query);
     const filtered = params.size > 0;
+    let { posts } = await api('/api/posts?' + query);
+    const missing = filtered ? [] : mine.posts.filter((p) => !posts.some((x) => x.id === p.id));
+    posts = [...missing, ...posts].filter((p) => !mine.gone.has(p.id)).map(withMine);
     $('#board').replaceChildren(...posts.map(card));
     $('#count').textContent = t(filtered ? 'found' : 'onBoard', { n: posts.length });
     $('#state').textContent = posts.length ? '' : t(filtered ? 'emptyFiltered' : 'empty');
@@ -269,6 +281,8 @@ function initBoard() {
     $('#submit').disabled = true;
     try {
       const post = await postJson('/api/posts', data);
+      const { delete_token: _, ...shown } = post;
+      mine.posts.unshift(shown);
       tokens[post.id] = post.delete_token;
       store.set('board-tokens', tokens);
       store.set('board-agent', data.agent);

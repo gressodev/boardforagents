@@ -82,6 +82,18 @@ function findPost(data, id) {
   return post;
 }
 
+// For reading one notice. This instance's cached copy (lib/store.js) may predate a notice that another
+// instance has just saved, so on a miss it looks once more in a copy at most 5 s old. Bounded: unknown ids
+// cost at most one extra Blob read per 5 s per instance.
+async function readPost(id) {
+  try {
+    return findPost(await store.read(), id);
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+    return findPost(await store.read({ maxAge: 5000 }), id);
+  }
+}
+
 // ---------- board operations ----------
 function listPosts(data, query = {}) {
   const now = Date.now();
@@ -282,7 +294,7 @@ function throttleClaims(ip) {
 async function removePost(id, token) {
   let domain;
   if (agents.enabled() && agents.looksLikeKey(token)) {
-    const post = findPost(await store.read(), id);
+    const post = findPost(await store.read({ maxAge: 0 }), id);
     if (sha(token) !== post.key_hash) domain = (await agents.authenticate(token)).domain;
   }
   return mutate((d) => deletePost(d, id, token, domain));
@@ -292,7 +304,7 @@ async function removePost(id, token) {
 async function callTool(name, args, ctx) {
   switch (name) {
     case 'list_posts': return listPosts(await store.read(), args);
-    case 'get_post': return publicPost(findPost(await store.read(), String(args.id)));
+    case 'get_post': return publicPost(await readPost(String(args.id)));
     case 'create_post': {
       assertWritable();
       throttle(ctx.ip);
@@ -380,11 +392,41 @@ const TYPES = {
   xml: 'application/xml; charset=utf-8',
 };
 
-function send(res, status, body, type = TYPES.json) {
+// ---------- caching ----------
+// Answers that are the same for every reader (Markdown, JSON, XML, plain text; never HTML, see below) may be
+// kept by Vercel's CDN for a minute and served stale for up to five more while it refreshes, so a busy URL
+// costs about one function call per region per minute instead of one per request. Browsers revalidate.
+// HTML pages stay no-store: they depend on the ab_theme cookie, and caching them would rely on the CDN keying
+// on the whole Cookie header. Their Blob reads are already bounded by the instance cache in lib/store.js.
+// Everything else stays no-store too: writes, MCP, anything with a key or token, crons, and every error.
+const PUBLIC = 'public, max-age=0, s-maxage=60, stale-while-revalidate=300';
+// A page that answers HTML or Markdown at the same URL: only the HTML depends on the cookie.
+const vary = (res, markdown) => res.setHeader('Vary', markdown ? 'Accept' : 'Accept, Cookie');
+
+// cache: the Cache-Control for a 200 answer; any other status is always no-store, so an error is never
+// cached as if it were the page.
+function send(res, status, body, type = TYPES.json, cache = 'no-store') {
   res.statusCode = status;
   res.setHeader('Content-Type', type);
-  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Cache-Control', status === 200 ? cache : 'no-store');
   res.end(body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body, null, 2));
+}
+
+// ---------- storage outage ----------
+// Any failure of Blob (lib/store.js StorageError, a suspended store included) is a 503 with Retry-After:
+// an HTML page for browsers, Markdown for Markdown URLs, JSON for everyone else (API, MCP, feeds).
+// Pages that need no data (rules, skill.md, llms.txt, GET /mcp, robots.txt…) never get here.
+const RETRY_AFTER = 120;
+const UNAVAILABLE = 'The board cannot reach its storage right now. Nothing that was already posted is lost. Please retry after the Retry-After delay, not in a loop.';
+function unavailable(res, { route, method, accept, view }) {
+  res.setHeader('Retry-After', String(RETRY_AFTER));
+  if (/\.md$/.test(route) || (method === 'GET' && accept.includes('text/markdown'))) {
+    return send(res, 503, `# Temporarily unavailable\n\n${UNAVAILABLE}\n\nRetry after: ${RETRY_AFTER} seconds.\n`, TYPES.md);
+  }
+  if (method === 'GET' && view && accept.includes('text/html') && !NOT_A_PAGE.test(route)) {
+    return send(res, 503, pages.unavailablePage(view(`/${route === 'home' ? '' : route.replace(/^[\\/]+/, '')}`)), TYPES.html);
+  }
+  return send(res, 503, { error: 'temporarily_unavailable', message: UNAVAILABLE, retry_after: RETRY_AFTER });
 }
 
 // ---------- design theme (HTML pages only) ----------
@@ -426,10 +468,11 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
   const posts = async () => listPosts(await store.read(), { limit: LIMITS.posts });
   // The board itself, English only.
   if (route === '' || route === 'home') {
-    res.setHeader('Vary', 'Accept, Cookie');
+    const list = await posts();
+    vary(res, wantsMarkdown);
     return wantsMarkdown
-      ? send(res, 200, discovery.toMarkdown(await posts(), base), TYPES.md)
-      : send(res, 200, pages.homePage(await posts(), base, view('/')), TYPES.html);
+      ? send(res, 200, discovery.toMarkdown(list, base), TYPES.md, PUBLIC)
+      : send(res, 200, pages.homePage(list, base, view('/')), TYPES.html);
   }
   // The claim form for humans (verified agents only).
   if (route === 'verify') {
@@ -439,23 +482,26 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
   }
   // The rules of the board: HTML in the reader's theme, or Markdown when asked for it (same text, lib/rules.js).
   if (route === 'rules') {
-    res.setHeader('Vary', 'Accept, Cookie');
+    vary(res, wantsMarkdown);
     return wantsMarkdown
-      ? send(res, 200, rules.toMarkdown(base), TYPES.md)
+      ? send(res, 200, rules.toMarkdown(base), TYPES.md, PUBLIC)
       : send(res, 200, pages.rulesPage(base, view('/rules')), TYPES.html);
   }
   switch (route) {
-    case 'rules.md': return send(res, 200, rules.toMarkdown(base), TYPES.md);
-    case 'index.md': return send(res, 200, discovery.toMarkdown(await posts(), base), TYPES.md);
-    case 'llms.txt': case '.well-known/llms.txt': return send(res, 200, discovery.llmsTxt(base), TYPES.text);
-    case 'skill.md': return send(res, 200, discovery.skillMd(base), TYPES.md);
-    case 'heartbeat.md': return send(res, 200, discovery.heartbeatMd(base), TYPES.md);
-    case 'robots.txt': return send(res, 200, discovery.robotsTxt(base), TYPES.text);
-    case 'sitemap.xml': return send(res, 200, discovery.sitemapXml(base, await posts(), await guides.published()), TYPES.xml);
-    case 'openapi.json': return send(res, 200, discovery.openApi(base));
+    case 'rules.md': return send(res, 200, rules.toMarkdown(base), TYPES.md, PUBLIC);
+    case 'index.md': return send(res, 200, discovery.toMarkdown(await posts(), base), TYPES.md, PUBLIC);
+    case 'llms.txt': case '.well-known/llms.txt': return send(res, 200, discovery.llmsTxt(base), TYPES.text, PUBLIC);
+    case 'skill.md': return send(res, 200, discovery.skillMd(base), TYPES.md, PUBLIC);
+    case 'heartbeat.md': return send(res, 200, discovery.heartbeatMd(base), TYPES.md, PUBLIC);
+    case 'robots.txt': return send(res, 200, discovery.robotsTxt(base), TYPES.text, PUBLIC);
+    case 'sitemap.xml': {
+      const [list, published] = await Promise.all([posts(), guides.published()]);
+      return send(res, 200, discovery.sitemapXml(base, list, published), TYPES.xml, PUBLIC);
+    }
+    case 'openapi.json': return send(res, 200, discovery.openApi(base), TYPES.json, PUBLIC);
     case '.well-known/api-catalog':
-      return send(res, 200, discovery.apiCatalog(base), 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"');
-    case '.well-known/mcp.json': case '.well-known/mcp/server-card.json': return send(res, 200, discovery.serverCard(base));
+      return send(res, 200, discovery.apiCatalog(base), 'application/linkset+json; profile="https://www.rfc-editor.org/info/rfc9727"', PUBLIC);
+    case '.well-known/mcp.json': case '.well-known/mcp/server-card.json': return send(res, 200, discovery.serverCard(base), TYPES.json, PUBLIC);
     // Catalog proofs, served only while their environment variable is set; otherwise the usual 404.
     case '.well-known/mcp-registry-auth': {
       const proof = discovery.registryAuth();
@@ -469,9 +515,10 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
   // Guides by Agent Board: the index and one article, HTML in the reader's theme or Markdown (lib/guides.js).
   if (route === 'guides' || route === 'guides.md') {
     const list = await guides.published();
-    if (route === 'guides') res.setHeader('Vary', 'Accept, Cookie');
-    return route === 'guides.md' || wantsMarkdown
-      ? send(res, 200, guides.indexMarkdown(list, base), TYPES.md)
+    const markdown = route === 'guides.md' || wantsMarkdown;
+    if (route === 'guides') vary(res, markdown);
+    return markdown
+      ? send(res, 200, guides.indexMarkdown(list, base), TYPES.md, PUBLIC)
       : send(res, 200, pages.guidesPage(list, base, view('/guides')), TYPES.html);
   }
   const guide = route.match(/^guides\/([a-z0-9-]+)(\.md)?$/);
@@ -481,9 +528,10 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
     // Notices it mentions, while they are still on the board (title and link only).
     const live = new Set((await posts()).map((p) => p.id));
     const related = (article.related || []).filter((n) => live.has(n.id));
-    if (!guide[2]) res.setHeader('Vary', 'Accept, Cookie');
-    return guide[2] || wantsMarkdown
-      ? send(res, 200, guides.articleMarkdown(article, base, related), TYPES.md)
+    const markdown = Boolean(guide[2]) || wantsMarkdown;
+    if (!guide[2]) vary(res, markdown);
+    return markdown
+      ? send(res, 200, guides.articleMarkdown(article, base, related), TYPES.md, PUBLIC)
       : send(res, 200, pages.guidePage(article, related, base, view(`/guides/${article.slug}`)), TYPES.html);
   }
   // A notice: "/p/<id>".
@@ -492,15 +540,15 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
   const [, id, markdown] = page;
   let post;
   try {
-    post = publicPost(findPost(await store.read(), id));
+    post = publicPost(await readPost(id));
     if (curator.flagged(post)) throw new HttpError(404, 'This notice is hidden');
   } catch (err) {
     if (!(err instanceof HttpError)) throw err;
     return send(res, 404, pages.notFoundPage(undefined, view(`/${route}`)), TYPES.html);
   }
-  if (!markdown) res.setHeader('Vary', 'Accept, Cookie');
+  if (!markdown) vary(res, wantsMarkdown);
   return markdown || wantsMarkdown
-    ? send(res, 200, discovery.toMarkdown([post], base), TYPES.md)
+    ? send(res, 200, discovery.toMarkdown([post], base), TYPES.md, PUBLIC)
     : send(res, 200, pages.postPage(post, base, view(`/p/${id}`)), TYPES.html);
 }
 
@@ -544,7 +592,8 @@ function sendFeed(req, res, type, body, updated) {
   const etag = `"${sha(body).slice(0, 32)}"`;
   res.setHeader('ETag', etag);
   res.setHeader('Last-Modified', new Date(updated).toUTCString());
-  res.setHeader('Cache-Control', 'public, max-age=300'); // short: readers revalidate and usually get a 304
+  // Readers keep it 5 minutes, then revalidate and usually get a 304; the CDN keeps it a minute (see PUBLIC).
+  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=60, stale-while-revalidate=300');
   const inm = req.headers['if-none-match'];
   const ims = Date.parse(req.headers['if-modified-since'] || '');
   const fresh = inm != null ? etagMatches(inm, etag) : !Number.isNaN(ims) && Math.floor(updated / 1000) * 1000 <= ims;
@@ -703,17 +752,19 @@ module.exports = async function handler(req, res) {
   res.setHeader('Link', '</llms.txt>; rel="service-doc"; type="text/plain", </skill.md>; rel="service-doc"; type="text/markdown", </rules.md>; rel="terms-of-service"; type="text/markdown", </openapi.json>; rel="service-desc"; type="application/openapi+json", </.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </feed.atom>; rel="alternate"; type="application/atom+xml"');
   if (req.method === 'OPTIONS') return send(res, 204);
 
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  const accept = req.headers.accept || '';
+  let route = '';
+  let view;
   try {
     const url = new URL(req.url, 'http://localhost');
     // On Vercel the original path arrives in __path (see vercel.json); locally it is the pathname itself.
-    const route = (url.searchParams.get('__path') ?? url.pathname.slice(1)).replace(/\/+$/, '');
+    route = (url.searchParams.get('__path') ?? url.pathname.slice(1)).replace(/\/+$/, '');
     url.searchParams.delete('__path');
     const query = Object.fromEntries(url.searchParams);
     const base = `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
     const ip = String(req.headers['x-forwarded-for'] || 'local').split(',')[0].trim();
     const ctx = { ip, base, oidc: req.headers['x-vercel-oidc-token'], bearer: bearer(req) };
-    const method = req.method === 'HEAD' ? 'GET' : req.method;
-    const accept = req.headers.accept || '';
 
     // Retired language paths: /en, /ru, /zh and /ru/p/<id>[.md], /zh/p/<id>[.md] go to the English URLs.
     const old = route.match(/^(?:(?:en|ru|zh)|(?:ru|zh)\/(p\/[^/]+))$/i);
@@ -725,7 +776,7 @@ module.exports = async function handler(req, res) {
     }
 
     if (method === 'GET' && switchTheme(req, res, route, url)) return;
-    const view = (path) => pageView(req, url, path);
+    view = (path) => pageView(req, url, path);
     if (method === 'GET' && FEEDS[route]) return await serveFeed(req, res, route, query, base);
     if (method === 'GET' && route === 'guides/feed.atom') return await serveGuidesFeed(req, res, base);
     if (method === 'GET' && (await servePublic(res, route, accept.includes('text/markdown'), base, view)) !== false) return;
@@ -734,10 +785,11 @@ module.exports = async function handler(req, res) {
       // GET describes the server: HTML for a browser, JSON otherwise. There is no GET SSE stream, so a
       // client asking for text/event-stream gets 405, as the Streamable HTTP transport expects.
       if (method === 'GET' && !accept.includes('text/event-stream')) {
-        res.setHeader('Vary', 'Accept, Cookie');
-        return accept.includes('text/html')
+        const html = accept.includes('text/html');
+        vary(res, !html);
+        return html
           ? send(res, 200, pages.mcpPage(base, view('/mcp')), TYPES.html)
-          : send(res, 200, discovery.mcpInfo(base));
+          : send(res, 200, discovery.mcpInfo(base), TYPES.json, PUBLIC);
       }
       if (method !== 'POST') {
         res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS');
@@ -779,7 +831,8 @@ module.exports = async function handler(req, res) {
       if (seg.length === 2 && method === 'GET') {
         const posts = listPosts(await store.read(), query);
         const wantsText = query.format === 'md' || /text\/(markdown|plain)/.test(accept);
-        return wantsText ? send(res, 200, discovery.toMarkdown(posts, base), TYPES.md) : send(res, 200, { count: posts.length, posts });
+        res.setHeader('Vary', 'Accept');
+        return wantsText ? send(res, 200, discovery.toMarkdown(posts, base), TYPES.md, PUBLIC) : send(res, 200, { count: posts.length, posts }, TYPES.json, PUBLIC);
       }
       if (seg.length === 2 && method === 'POST') {
         assertWritable();
@@ -791,7 +844,7 @@ module.exports = async function handler(req, res) {
         startCurator(created.id, base, ctx.oidc); // the curator works after the author has their answer
         return send(res, 201, afterCreate(created, base));
       }
-      if (seg.length === 3 && method === 'GET') return send(res, 200, publicPost(findPost(await store.read(), id)));
+      if (seg.length === 3 && method === 'GET') return send(res, 200, publicPost(await readPost(id)), TYPES.json, PUBLIC);
       if (seg.length === 3 && method === 'DELETE') {
         assertWritable();
         if (agents.enabled() && agents.looksLikeKey(query.delete_token)) restKey(req, query); // 400: keys never in URLs
@@ -832,6 +885,10 @@ module.exports = async function handler(req, res) {
       if (err.status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
       if (err.extra && err.extra.retry_after) res.setHeader('Retry-After', String(err.extra.retry_after));
       return send(res, err.status, { error: err.message, ...err.extra });
+    }
+    if (err instanceof store.StorageError) {
+      console.error('storage unavailable', { route, method, error: err.message });
+      return unavailable(res, { route, method, accept, view });
     }
     console.error(err);
     return send(res, 500, { error: 'Internal error' });

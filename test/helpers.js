@@ -56,6 +56,51 @@ const answer = (status, data = {}) => ({ status, body: Buffer.from(typeof data =
 // The well-behaved endpoint: echoes the challenge, accepts deliveries.
 const echo = ({ json }) => (json && json.type === 'subscription_challenge' ? answer(200, { challenge: json.challenge }) : answer(200, { ok: true }));
 
+// A fake Vercel Blob API for lib/store.js (store.useBackend). files: path -> { body, etag }. Like the real
+// one, the download's ETag differs from the stored one that head() and put() report.
+// fail: an Error every call throws (a suspended store); gate: a promise get() waits for (to hold a download open).
+function fakeBlob() {
+  class BlobPreconditionFailedError extends Error {}
+  class BlobNotFoundError extends Error {}
+  const files = new Map();
+  let version = 0;
+  const api = {
+    files, calls: { get: 0, head: 0, put: 0 }, fail: null, gate: null,
+    BlobPreconditionFailedError, BlobNotFoundError,
+    async get(path) {
+      api.calls.get++;
+      const file = files.get(path); // the version at the start of the download
+      if (api.gate) await api.gate;
+      if (api.fail) throw api.fail;
+      return file ? { stream: new Blob([file.body]).stream(), blob: { etag: `"dl-${file.etag}"` } } : null;
+    },
+    async head(path) {
+      api.calls.head++;
+      if (api.fail) throw api.fail;
+      const file = files.get(path);
+      if (!file) throw new BlobNotFoundError('not found');
+      return { etag: file.etag };
+    },
+    async put(path, body, options) {
+      api.calls.put++;
+      if (api.fail) throw api.fail;
+      const file = files.get(path);
+      if (options.ifMatch ? !file || file.etag !== options.ifMatch : file && options.allowOverwrite === false) {
+        throw new BlobPreconditionFailedError('precondition failed');
+      }
+      const etag = `"v${++version}"`;
+      files.set(path, { body, etag });
+      return { etag };
+    },
+    // Another instance (or a person) writes the document directly.
+    write(path, data) { files.set(path, { body: JSON.stringify(data), etag: `"v${++version}"` }); },
+    calls0() { api.calls = { get: 0, head: 0, put: 0 }; },
+  };
+  return api;
+}
+// The suspended-store error, as @vercel/blob reports it.
+const suspended = () => new Error('Failed to fetch blob: 403 Forbidden (store suspended: limits-exceeded-suspended)');
+
 let ipCounter = 0;
 function call(method, path, { body, headers = {} } = {}) {
   const payload = body === undefined ? '' : typeof body === 'string' ? body : JSON.stringify(body);
@@ -98,7 +143,11 @@ let now;
 function setNow(ms) { now = ms; }
 function advance(ms) { now += ms; }
 
+const realCacheClock = store.cacheClock.now;
 function reset({ flag = 'on' } = {}) {
+  store.useBackend(null);
+  store.cacheClock.now = realCacheClock;
+  delete process.env.STORE_CACHE_TTL_MS;
   store.resetMemory();
   agents.store.resetMemory();
   subscriptions.store.resetMemory();
@@ -139,4 +188,4 @@ const cron = (secret = 'test-cron-secret') => call('GET', '/api/cron/recheck', {
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
 
-module.exports = { call, auth, mcp, reset, verify, post, cron, setNow, advance, dns, agents, store, clock, realFetch, HOUR, DAY, outbound, subscriptions, guides, fakeNet, answer, echo };
+module.exports = { call, auth, mcp, reset, verify, post, cron, setNow, advance, dns, agents, store, clock, realFetch, HOUR, DAY, outbound, subscriptions, guides, fakeNet, answer, echo, fakeBlob, suspended };
