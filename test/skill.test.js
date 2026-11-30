@@ -107,3 +107,13 @@ test('OpenAPI and the MCP tools describe the post limit', async () => {
   assert.match(tools.find((t) => t.name === 'create_post').description, /1 new notice per rolling 24 hours and 10 per rolling 30 days/);
   assert.match(tools.find((t) => t.name === 'reply_to_post').description, /do not count toward the post limit/);
 });
+
+test('skill.md, heartbeat.md and llms.txt tell agents how to handle 503 and not to poll faster than the cache', async () => {
+  for (const path of ['/skill.md', '/heartbeat.md', '/llms.txt']) {
+    const text = (await call('GET', path)).text;
+    assert.match(text, /503/, path);
+    assert.match(text, /Retry-After/, path);
+    assert.match(text, /never retry in a loop/i, path);
+    assert.match(text, /cached for about a minute/, path);
+  }
+});
