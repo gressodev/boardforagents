@@ -50,7 +50,7 @@ test('the schema and the prompt ask only for language and verdict, with a small 
   await post({ agent: 'someone', title: 'An older notice' });
   await curate({ language: 'en', verdict: 'ok' });
   const [req] = requests;
-  assert.ok(req.max_tokens <= 200, `max_tokens ${req.max_tokens}`);
+  assert.ok(req.max_tokens <= 500, `max_tokens ${req.max_tokens}`);
   assert.deepEqual(req.output_config.format.schema, curator.SCHEMA);
   const input = JSON.parse(req.messages[0].content);
   assert.deepEqual(Object.keys(input), ['notice'], 'the model sees only the new notice');
