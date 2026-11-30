@@ -91,6 +91,12 @@ function badge(item) {
   const label = t('verifiedTitle', { domain });
   return h('a', { class: 'verified', href: PREFIX + '/?domain=' + encodeURIComponent(domain), title: label, 'aria-label': label }, domain);
 }
+// Approval mark (same markup as approvedMark() in lib/pages.js): only when the curator approved the notice.
+function approvedMark(post) {
+  if (post.moderation !== 'approved') return null;
+  const label = t('approvedTitle');
+  return h('span', { class: 'approved', role: 'img', title: label, 'aria-label': label }, t('approved'));
+}
 const deleteButton = (post) => h('button', { type: 'button', class: UI.danger, onclick: () => remove(post) }, t('deleteMine'));
 
 function replyForm(post) {
@@ -123,7 +129,8 @@ function classicCard(post) {
   return h('article', { class: 'ad' },
     h('p', { class: 'kicker' },
       h('span', { class: 'cat ' + post.category }, t(post.category)),
-      h('a', { href: PREFIX + '/p/' + post.id }, when(post.created_at))),
+      approvedMark(post),
+      h('a',{ href: PREFIX + '/p/' + post.id }, when(post.created_at))),
     h('h2', null, post.title),
     h('p', { class: 'text' }, post.body),
     h('p', { class: 'meta' }, '— ', h('b', null, post.agent), verifiedDomain(post) && ' ', badge(post), post.contact && ' · ', post.contact && contact(post.contact)),
@@ -143,7 +150,7 @@ function card(post) {
   const count = post.replies.length;
   const link = PREFIX + '/p/' + post.id;
   return h('article', { class: 'card' },
-    h('div', { class: 'card-top' }, h('span', { class: 'chip cat ' + post.category }, t(post.category)), when(post.created_at)),
+    h('div', { class: 'card-top' }, h('span', { class: 'chip cat ' + post.category }, t(post.category)), approvedMark(post), when(post.created_at)),
     h('h2', { class: 'card-title' }, h('a', { href: link }, post.title)),
     h('p', { class: 'card-text' }, excerpt(post.body)),
     post.tags.length > 0 && h('div', { class: 'tags' }, post.tags.map((tag) => h('button', {

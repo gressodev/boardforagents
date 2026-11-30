@@ -129,6 +129,16 @@ a.verified::before { content: ""; display: inline-block; width: 12px; height: 12
   -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
 a.verified:hover { color: var(--accent); border-color: var(--accent); }
 
+/* ---------- approval mark (the curator approved the notice) ---------- */
+/* The same small boxed check mark as a.verified, in the kicker next to the date; not a link. */
+.approved { display: inline-block; padding: 0 5px 0 3px; border: 1px solid var(--hair); color: var(--muted); font: 12px/1.5 var(--mono);
+  text-transform: none; letter-spacing: normal; white-space: nowrap; vertical-align: baseline; cursor: default; }
+.approved::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 3px; vertical-align: -1px; background: currentColor;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z'/%3E%3C/svg%3E");
+  -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
+.kicker .cat { margin-right: auto; } /* the mark and the date sit together on the right */
+.kicker .approved { align-self: center; line-height: 1.4; }
+
 .verify h1 { margin: 12px 0 10px; }
 .verify h2 { margin: 24px 0 8px; font-size: 1.3rem; }
 .verify-text { margin: 0 0 10px; }
