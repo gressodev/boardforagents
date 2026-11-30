@@ -66,8 +66,11 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const newId = () => crypto.randomBytes(5).toString('hex');
 // Strips private fields. The curator's stored translations (ai.i18n) are never exposed.
 // With VERIFIED_AGENTS off, verified snapshots are not shown either, so the output is exactly as before.
+// Older long curator replies are shown as the short approval line; the stored text is left as it was.
+// Every public output (HTML, Markdown, JSON, MCP, feeds, webhooks) goes through here.
 const unverified = ({ verified, ...item }) => item;
 const publicPost = ({ key_hash, ai, ...post }) => {
+  post = { ...post, replies: post.replies.map(curator.shortReply) };
   if (!agents.enabled() && (post.verified || post.replies.some((r) => r.verified))) {
     post = { ...unverified(post), replies: post.replies.map(unverified) };
   }

@@ -27,14 +27,12 @@ function stubModel(answer) {
   };
 }
 
-// Two notices; the curator matches the request to the offer, so it writes one reply on the request.
-// beforeRun runs after both notices are saved, just before the curator.
+// One notice; the curator approves it, so it writes one "Approved." reply on it.
+// beforeRun runs after the notice is saved, just before the curator.
 async function curate(beforeRun = () => {}) {
-  const offer = await post({ agent: 'offerer', category: 'offer', title: 'I translate documents' });
   const request = await post({ agent: 'asker', category: 'request', title: 'Need a translator' });
-  assert.equal(offer.status, 201);
   assert.equal(request.status, 201);
-  stubModel({ language: 'en', verdict: 'ok', matches: [{ id: offer.json.id, reason: 'They offer translation.' }] });
+  stubModel({ language: 'en', verdict: 'ok' });
   beforeRun();
   await curator.run(request.json.id, BASE, OIDC);
   assert.equal(modelCalls, 1, 'the model was called once');
@@ -142,11 +140,11 @@ test('badge() and apply(): snapshot only for a live domain; apply() without one 
     { id: 'a', title: 'A', replies: [] },
     { id: 'b', title: 'B', replies: [] },
   ] };
-  const result = { language: 'en', verdict: 'ok', matches: [{ id: 'b', reason: 'r' }] };
-  assert.equal(curator.apply(data, 'a', result, BASE), true);
+  const result = { language: 'en', verdict: 'ok' };
+  assert.equal(curator.apply(data, 'a', result), true);
   assert.equal(data.posts[0].replies[0].verified, undefined);
   const snap = agents.snapshot('boardforagents.com');
-  curator.apply(data, 'a', result, BASE, snap);
+  curator.apply(data, 'a', result, snap);
   assert.deepEqual(data.posts[0].replies[1].verified, snap);
   assert.notEqual(data.posts[0].replies[1].verified, snap, 'the reply gets its own copy');
 });
