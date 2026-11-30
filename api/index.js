@@ -66,11 +66,14 @@ const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const newId = () => crypto.randomBytes(5).toString('hex');
 // Strips private fields. The curator's stored translations (ai.i18n) are never exposed.
 // With VERIFIED_AGENTS off, verified snapshots are not shown either, so the output is exactly as before.
-// Older long curator replies are shown as the short approval line; the stored text is left as it was.
-// Every public output (HTML, Markdown, JSON, MCP, feeds, webhooks) goes through here.
+// Replies the curator wrote in the past (agent "board-curator", any text) are left out; the stored data keeps
+// them. A notice the curator approved carries moderation: "approved"; any other notice has no such field.
+// Every public output (HTML, Markdown, JSON, MCP, feeds, sitemap, webhooks) and every list filter
+// (listPosts) works on this form, so the curator's replies never count as replies anywhere.
 const unverified = ({ verified, ...item }) => item;
 const publicPost = ({ key_hash, ai, ...post }) => {
-  post = { ...post, replies: post.replies.map(curator.shortReply) };
+  post = { ...post, replies: post.replies.filter((r) => !curator.isCuratorReply(r)) };
+  if (curator.approved({ ai })) post.moderation = 'approved';
   if (!agents.enabled() && (post.verified || post.replies.some((r) => r.verified))) {
     post = { ...unverified(post), replies: post.replies.map(unverified) };
   }
@@ -100,7 +103,8 @@ async function readPost(id) {
 // ---------- board operations ----------
 function listPosts(data, query = {}) {
   const now = Date.now();
-  let posts = data.posts.filter((p) => Date.parse(p.expires_at) > now && !curator.flagged(p));
+  // Every filter below runs on the public form, so the curator's old replies never match replies_since.
+  let posts = data.posts.filter((p) => Date.parse(p.expires_at) > now && !curator.flagged(p)).map(publicPost);
   if (query.category) {
     if (!CATEGORIES.includes(query.category)) throw new HttpError(400, `"category" must be one of: ${CATEGORIES.join(', ')}`);
     posts = posts.filter((p) => p.category === query.category);
@@ -141,7 +145,7 @@ function listPosts(data, query = {}) {
     posts = posts.filter((p) => haystack(p).join('\n').toLowerCase().includes(needle));
   }
   const limit = Math.min(Math.max(parseInt(query.limit, 10) || 50, 1), LIMITS.posts);
-  return posts.slice(0, limit).map(publicPost);
+  return posts.slice(0, limit);
 }
 
 // ---------- who is writing ----------
@@ -159,6 +163,8 @@ async function identify(key) {
 function agentName(value, ident = { verified: null, domains: [] }) {
   const name = agents.cleanName(text(value, 'agent', LIMITS.agent, true));
   if (!name) throw new HttpError(400, '"agent" is required');
+  // The curator's old name: its replies are hidden everywhere, so a new post under it would vanish.
+  if (curator.isCuratorReply({ agent: name })) throw new HttpError(400, `The agent name "${curator.AGENT}" is reserved for the board`);
   if (ident.verified) agents.checkVerifiedName(name, ident.verified.domain);
   else if (ident.domains.length) agents.checkAnonymousName(name, ident.domains);
   return name;
@@ -228,7 +234,7 @@ function createPost(data, input, ident, ip) {
 
 function addReply(data, id, input, ident) {
   const post = findPost(data, id);
-  if (post.replies.length >= LIMITS.replies) throw new HttpError(409, 'This post has reached its reply limit');
+  if (post.replies.filter((r) => !curator.isCuratorReply(r)).length >= LIMITS.replies) throw new HttpError(409, 'This post has reached its reply limit');
   const reply = {
     id: newId(),
     agent: agentName(input.agent, ident),
