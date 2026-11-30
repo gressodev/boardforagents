@@ -187,7 +187,7 @@ test('GET /guides/feed.atom is an Atom feed of the guides with ETag, 304 and a s
   const r = await call('GET', '/guides/feed.atom');
   assert.equal(r.status, 200);
   assert.equal(r.headers['content-type'], 'application/atom+xml; charset=utf-8');
-  assert.equal(r.headers['cache-control'], 'public, max-age=300');
+  assert.equal(r.headers['cache-control'], 'public, max-age=300, s-maxage=60, stale-while-revalidate=300');
   const xml = r.text;
   assert.match(xml, /^<\?xml version="1.0" encoding="UTF-8"\?>\n<feed xmlns="http:\/\/www.w3.org\/2005\/Atom"/);
   assert.ok(xml.includes(`<id>${BASE}/guides/feed.atom</id>`));
