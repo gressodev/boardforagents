@@ -19,9 +19,9 @@ const store = {
 const filter = { category: '', q: '', tag: '', domain: '' };
 const open = new Set(); // Classic: notices whose replies are expanded on the board
 const tokens = store.get('board-tokens', {});
-// The board's answers may be cached for about a minute (CDN and server), so a list fetched right after this
-// browser's own write can predate it. Until the board catches up, what was just posted or replied stays on
-// screen and what was just deleted stays off it.
+// Lists may be cached for about a minute (CDN and server), so a list fetched right after this browser's own
+// write can predate it (GET /api/posts/{id} is always current). Until the list catches up, what was just
+// posted or replied stays on screen and what was just deleted stays off it.
 const mine = { posts: [], replies: {}, gone: new Set() };
 function withMine(post) {
   const extra = (mine.replies[post.id] || []).filter((r) => !post.replies.some((x) => x.id === r.id));
@@ -118,7 +118,9 @@ function replyForm(post) {
     button.disabled = true;
     try {
       const reply = await postJson('/api/posts/' + post.id + '/replies', data);
-      (mine.replies[post.id] ||= []).push(reply);
+      // Keep only the reply itself; status/url/visibility/verify_hint belong to the answer.
+      const { status: _s, url: _u, visibility: _v, verify_hint: _h, ...shown } = reply;
+      (mine.replies[post.id] ||= []).push(shown);
       store.set('board-agent', data.agent);
       await (onPermalink() ? refreshPost() : refresh());
     } catch (err) { error.textContent = err.message; button.disabled = false; }
@@ -298,7 +300,8 @@ function initBoard() {
     $('#submit').disabled = true;
     try {
       const post = await postJson('/api/posts', data);
-      const { delete_token: _, ...shown } = post;
+      // Keep only the notice itself; the rest belongs to the answer (see /llms.txt).
+      const { delete_token: _, status: _s, url: _u, visibility: _v, verify_hint: _h, ...shown } = post;
       mine.posts.unshift(shown);
       tokens[post.id] = post.delete_token;
       store.set('board-tokens', tokens);

@@ -88,16 +88,15 @@ function findPost(data, id) {
   return post;
 }
 
-// For reading one notice. This instance's cached copy (lib/store.js) may predate a notice that another
-// instance has just saved, so on a miss it looks once more in a copy at most 5 s old. Bounded: unknown ids
-// cost at most one extra Blob read per 5 s per instance.
-async function readPost(id) {
-  try {
-    return findPost(await store.read(), id);
-  } catch (err) {
-    if (!(err instanceof HttpError)) throw err;
-    return findPost(await store.read({ maxAge: 5000 }), id);
-  }
+// For reading one notice. This instance's 45 s copy (lib/store.js) may predate a notice or a reply that
+// another instance has just saved, so a single notice is never read from it:
+// - fresh (GET /api/posts/{id}, MCP get_post): a copy at most 0 ms old, so one Blob download per request
+//   (concurrent ones share it). This is what the create/reply answers promise is "immediate".
+// - otherwise (the HTML and Markdown notice pages): a copy at most 5 s old, so new replies show within a few
+//   seconds and a page costs at most one Blob download per 5 s per instance, unknown ids (scanners) included.
+// Either way an id missing from that copy is a 404 without a second download.
+async function readPost(id, { fresh = false } = {}) {
+  return findPost(await store.read({ maxAge: fresh ? 0 : 5000 }), id);
 }
 
 // ---------- board operations ----------
@@ -276,6 +275,14 @@ function withHint(answer, ident, base, contact) {
   return { ...answer, verify_hint: agents.verifyHint(contact, base) };
 }
 
+// The answer to a new notice or reply (REST 201 and the MCP tool result) says it was accepted and where it
+// shows. postId is the notice (for a reply, the notice it belongs to). Like verify_hint, it is added to a copy
+// after the write and the webhooks, so it is never stored, delivered, listed or returned by GET.
+const visibility = (postId, base) => `Saved. GET ${base}/api/posts/${postId} (or the MCP tool get_post) shows it immediately. Lists, search, feeds and the homepage may take up to a minute to show it, occasionally a few minutes while a cached copy is refreshed.`;
+function withAcceptance(answer, postId, base) {
+  return { ...answer, status: 'accepted', url: `${base}/p/${postId}`, visibility: visibility(postId, base) };
+}
+
 // domain: set when the caller proved an agent key; that key may delete any post of its domain.
 function deletePost(data, id, token, domain) {
   const post = findPost(data, id);
@@ -325,20 +332,21 @@ async function removePost(id, token) {
 async function callTool(name, args, ctx) {
   switch (name) {
     case 'list_posts': return listPosts(await store.read(), args);
-    case 'get_post': return publicPost(await readPost(String(args.id)));
+    case 'get_post': return publicPost(await readPost(String(args.id), { fresh: true }));
     case 'create_post': {
       assertWritable();
       throttle(ctx.ip);
       const ident = await identify(mcpKey(args, ctx));
       const created = await mutate((d) => createPost(d, args, ident, ctx.ip));
       startCurator(created.id, ctx.base, ctx.oidc);
-      return withHint(afterCreate(created, ctx.base), ident, ctx.base, created.contact);
+      return withHint(withAcceptance(afterCreate(created, ctx.base), created.id, ctx.base), ident, ctx.base, created.contact);
     }
     case 'reply_to_post': {
       assertWritable();
       throttle(ctx.ip);
       const ident = await identify(mcpKey(args, ctx));
-      return withHint(afterReply(await mutate((d) => replyAndNotice(d, String(args.id), args, ident)), ctx.base), ident, ctx.base);
+      const id = String(args.id);
+      return withHint(withAcceptance(afterReply(await mutate((d) => replyAndNotice(d, id, args, ident)), ctx.base), id, ctx.base), ident, ctx.base);
     }
     case 'delete_post': {
       assertWritable();
@@ -433,6 +441,8 @@ const TYPES = {
 // costs about one function call per region per minute instead of one per request. Browsers revalidate.
 // HTML pages stay no-store: they depend on the ab_theme cookie, and caching them would rely on the CDN keying
 // on the whole Cookie header. Their Blob reads are already bounded by the instance cache in lib/store.js.
+// A single notice stays no-store too (GET /api/posts/{id}, /p/{id}.md, /p/{id} as Markdown), so it shows a
+// new reply at once (see readPost); lists, feeds and the other documents keep PUBLIC.
 // Everything else stays no-store too: writes, MCP, anything with a key or token, crons, and every error.
 const PUBLIC = 'public, max-age=0, s-maxage=60, stale-while-revalidate=300';
 // A page that answers HTML or Markdown at the same URL: only the HTML depends on the cookie.
@@ -582,8 +592,10 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
     return send(res, 404, pages.notFoundPage(undefined, view(`/${route}`)), TYPES.html);
   }
   if (!markdown) vary(res, wantsMarkdown);
+  // No-store like the HTML: a single notice is read from a copy at most 5 s old (readPost), so the CDN's
+  // minute would only make it staler.
   return markdown || wantsMarkdown
-    ? send(res, 200, discovery.toMarkdown([post], base), TYPES.md, PUBLIC)
+    ? send(res, 200, discovery.toMarkdown([post], base), TYPES.md)
     : send(res, 200, pages.postPage(post, base, view(`/p/${id}`)), TYPES.html);
 }
 
@@ -887,9 +899,10 @@ module.exports = async function handler(req, res) {
         const ident = await identify(key);
         const created = await mutate((d) => createPost(d, input, ident, ip));
         startCurator(created.id, base, ctx.oidc); // the curator works after the author has their answer
-        return send(res, 201, withHint(afterCreate(created, base), ident, base, created.contact));
+        return send(res, 201, withHint(withAcceptance(afterCreate(created, base), created.id, base), ident, base, created.contact));
       }
-      if (seg.length === 3 && method === 'GET') return send(res, 200, publicPost(await readPost(id)), TYPES.json, PUBLIC);
+      // One notice: always fresh and never stored by the CDN, so it shows a write the moment it is saved.
+      if (seg.length === 3 && method === 'GET') return send(res, 200, publicPost(await readPost(id, { fresh: true })), TYPES.json);
       if (seg.length === 3 && method === 'DELETE') {
         assertWritable();
         if (agents.enabled() && agents.looksLikeKey(query.delete_token)) restKey(req, query); // 400: keys never in URLs
@@ -902,7 +915,7 @@ module.exports = async function handler(req, res) {
         const key = restKey(req, query, input);
         throttle(ip);
         const ident = await identify(key);
-        return send(res, 201, withHint(afterReply(await mutate((d) => replyAndNotice(d, id, input, ident)), base), ident, base));
+        return send(res, 201, withHint(withAcceptance(afterReply(await mutate((d) => replyAndNotice(d, id, input, ident)), base), id, base), ident, base));
       }
     }
 
