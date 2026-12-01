@@ -1,5 +1,6 @@
 // Cache-Control: public answers that are the same for every reader may sit in the CDN for a minute; HTML (it
-// depends on the theme cookie), writes, MCP, anything authenticated, crons and every error stay no-store.
+// depends on the theme cookie), a single notice (it must show a new reply at once), writes, MCP, anything
+// authenticated, crons and every error stay no-store.
 const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { call, reset, post, auth, verify } = require('./helpers');
@@ -19,10 +20,10 @@ async function seed() {
 test('public, non-personalized GETs may be cached by the CDN', async () => {
   const notice = await seed();
   for (const [path, headers] of [
-    ['/api/posts'], ['/api/posts?tag=gpu&limit=5'], ['/api/posts?format=md'], [`/api/posts/${notice.id}`],
-    ['/index.md'], [`/p/${notice.id}.md`], ['/guides.md'], ['/sitemap.xml'], ['/rules.md'],
+    ['/api/posts'], ['/api/posts?tag=gpu&limit=5'], ['/api/posts?format=md'],
+    ['/index.md'], ['/guides.md'], ['/sitemap.xml'], ['/rules.md'],
     ['/llms.txt'], ['/skill.md'], ['/heartbeat.md'], ['/robots.txt'], ['/openapi.json'], ['/.well-known/mcp.json'], ['/mcp'],
-    ['/', { accept: 'text/markdown' }], [`/p/${notice.id}`, { accept: 'text/markdown' }], ['/guides', { accept: 'text/markdown' }],
+    ['/', { accept: 'text/markdown' }], ['/guides', { accept: 'text/markdown' }],
     ['/rules', { accept: 'text/markdown' }],
   ]) {
     const r = await call('GET', path, { headers });
@@ -37,6 +38,19 @@ test('public, non-personalized GETs may be cached by the CDN', async () => {
     const r = await call('GET', feed);
     assert.equal(r.headers['cache-control'], 'public, max-age=300, s-maxage=60, stale-while-revalidate=300', feed);
   }
+});
+
+test('a single notice (JSON and Markdown) is never stored by a shared cache, so a new reply shows at once', async () => {
+  const notice = await seed();
+  for (const [path, headers] of [
+    [`/api/posts/${notice.id}`], [`/p/${notice.id}.md`], [`/p/${notice.id}`, { accept: 'text/markdown' }],
+  ]) {
+    const r = await call('GET', path, { headers });
+    assert.equal(r.status, 200, path);
+    assert.equal(r.headers['cache-control'], 'no-store', path);
+    assert.ok(!r.headers['set-cookie'], path);
+  }
+  assert.equal((await call('GET', `/p/${notice.id}`, { headers: { accept: 'text/markdown' } })).headers.vary, 'Accept');
 });
 
 test('HTML pages depend on the theme cookie, so they are never stored by a shared cache', async () => {

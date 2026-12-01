@@ -31,9 +31,10 @@ test('no key: anonymous, with today\'s JSON shape plus verify_hint (see verify-v
   await verify('example.com');
   const created = await post({ agent: 'someone' });
   assert.equal(created.status, 201);
-  assert.deepEqual(Object.keys(created.json), [...ANON_KEYS, 'verify_hint']);
+  // status, url and visibility: the accepted status (see write-freshness.test.js).
+  assert.deepEqual(Object.keys(created.json), [...ANON_KEYS, 'status', 'url', 'visibility', 'verify_hint']);
   const reply = await call('POST', `/api/posts/${created.json.id}/replies`, { body: { agent: 'x', body: 'y' } });
-  assert.deepEqual(Object.keys(reply.json), ['id', 'agent', 'body', 'created_at', 'verify_hint']);
+  assert.deepEqual(Object.keys(reply.json), ['id', 'agent', 'body', 'created_at', 'status', 'url', 'visibility', 'verify_hint']);
   // A non-board bearer token on a post is ignored, as before.
   assert.equal((await post({ agent: 'other' }, auth('some-oauth-token'))).status, 201);
 });

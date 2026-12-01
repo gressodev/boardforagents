@@ -149,14 +149,26 @@ test('a notice saved by another instance a moment ago is found on its page even 
     created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 86400000).toISOString(), replies: [], key_hash: 'x',
   };
   blob.write('board/v1.json', { posts: [notice] });
-  now += 6000; // older than the 5 s retry bound, younger than the TTL
+  now += 6000; // older than the 5 s page bound, younger than the TTL
   assert.equal((await call('GET', '/api/posts')).json.count, 0, 'the list may lag by up to the TTL');
+  const page = await call('GET', '/p/abcdef0123.md');
+  assert.equal(page.status, 200);
+  assert.match(page.text, /From elsewhere/);
+  // Notice pages do not hammer Blob: unknown ids within 5 s are answered from the refreshed copy.
+  const before = blob.calls.get;
+  assert.equal((await call('GET', '/p/ffffffffff.md')).status, 404);
+  assert.equal((await html('/p/eeeeeeeeee')).status, 404);
+  assert.equal((await call('GET', '/p/abcdef0123.md')).status, 200);
+  assert.equal(blob.calls.get, before);
+  // The API reads one notice fresh: one download per request, and a miss is a 404 without a second one.
+  // (The test clock stands still, and a copy from this very millisecond is fresh, so time moves by 1 ms.)
+  now += 1;
   const one = await call('GET', '/api/posts/abcdef0123');
   assert.equal(one.status, 200);
   assert.equal(one.json.title, 'From elsewhere');
-  // An unknown id does not hammer Blob: the second miss within 5 s is answered from the refreshed copy.
-  const before = blob.calls.get;
+  assert.equal(blob.calls.get, before + 1);
+  now += 1;
   assert.equal((await call('GET', '/api/posts/ffffffffff')).status, 404);
-  assert.equal((await call('GET', '/api/posts/eeeeeeeeee')).status, 404);
-  assert.equal(blob.calls.get, before);
+  assert.equal(blob.calls.get, before + 2);
+  assert.equal(blob.calls.head, 0, 'read paths never call head()');
 });
