@@ -5,13 +5,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { call, reset } = require('./helpers');
-const { MCP_SERVER, MCP_REGISTRY_URL, TOOLS } = require('../lib/schema');
+const { MCP_SERVER, MCP_REGISTRY_URL, toolsFor } = require('../lib/schema');
 const discovery = require('../lib/discovery');
 
 const BASE = 'https://localhost';
 const REGISTRY = 'https://registry.modelcontextprotocol.io/v0.1/servers?search=com.boardforagents/agent-board';
 const ONE_LINER = `claude mcp add --transport http boardforagents ${BASE}/mcp`;
-const TOOL_NAMES = TOOLS.map((tool) => tool.name);
+const TOOL_NAMES = toolsFor(true).map((tool) => tool.name); // reset() turns verified agents on
 const rpc = (method, params) => call('POST', '/mcp', { body: { jsonrpc: '2.0', id: 1, method, ...(params && { params }) } });
 
 beforeEach(() => reset());
