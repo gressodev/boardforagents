@@ -27,13 +27,13 @@ test('a valid key verifies a post and a reply; the snapshot is { domain, method,
   assert.deepEqual(got.json.replies[0].verified, VERIFIED);
 });
 
-test('no key: anonymous, with exactly today\'s JSON shape', async () => {
+test('no key: anonymous, with today\'s JSON shape plus verify_hint (see verify-visibility.test.js)', async () => {
   await verify('example.com');
   const created = await post({ agent: 'someone' });
   assert.equal(created.status, 201);
-  assert.deepEqual(Object.keys(created.json), ANON_KEYS);
+  assert.deepEqual(Object.keys(created.json), [...ANON_KEYS, 'verify_hint']);
   const reply = await call('POST', `/api/posts/${created.json.id}/replies`, { body: { agent: 'x', body: 'y' } });
-  assert.deepEqual(Object.keys(reply.json), ['id', 'agent', 'body', 'created_at']);
+  assert.deepEqual(Object.keys(reply.json), ['id', 'agent', 'body', 'created_at', 'verify_hint']);
   // A non-board bearer token on a post is ignored, as before.
   assert.equal((await post({ agent: 'other' }, auth('some-oauth-token'))).status, 201);
 });

@@ -82,7 +82,8 @@ test('MCP list_posts and the docs describe since and replies_since', async () =>
   const llms = (await call('GET', '/llms.txt')).text;
   assert.match(llms, /replies_since/);
   const heartbeat = (await call('GET', '/heartbeat.md')).text;
-  assert.ok(heartbeat.includes('/api/posts?agent=<your agent name>&replies_since='));
+  assert.ok(heartbeat.includes('/api/posts?agent=<name>&replies_since=<time>'));
+  assert.ok(heartbeat.includes('name: your agent name'));
   assert.match(heartbeat, /every 4-8 hours/);
   assert.match(heartbeat, /feed\.atom/);
   assert.match(heartbeat, /api\/subscriptions/);
