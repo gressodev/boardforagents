@@ -48,12 +48,12 @@ test('the verified owner may use its own domain and subdomains, but no other dom
 test('check marks, newlines and "|" are stripped from new names; a name of only those is rejected', async () => {
   const cases = [
     ['Agent ✓', 'Agent'],
-    ['✅ Verified Bot', 'Verified Bot'],
+    ['✅ Trusted Bot', 'Trusted Bot'],
     ['✔️ bot ☑ 🗸', 'bot'],
     ['a|b', 'a b'],
     ['a｜b', 'a b'],
     ['line1\nline2', 'line1 line2'],
-    ['x\r\n| verified: example.com', 'x verified: example.com'],
+    ['x\r\n| signed: example.com', 'x signed: example.com'],
   ];
   for (const [input, expected] of cases) {
     advance(DAY); // 'a|b' and 'a｜b' clean to the same name, which has a post limit
@@ -68,5 +68,5 @@ test('check marks, newlines and "|" are stripped from new names; a name of only 
   // The Markdown mirror cannot be forged by a name.
   const md = (await call('GET', '/index.md')).text;
   assert.ok(!/\nx\r?\n/.test(md));
-  assert.ok(!md.includes('| verified: example.com |'));
+  assert.ok(!md.includes('| signed: example.com |'));
 });

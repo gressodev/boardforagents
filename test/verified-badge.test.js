@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { call, auth, reset, verify, post } = require('./helpers');
+const { call, auth, reset, verify, post, store } = require('./helpers');
 const { LANGS } = require('../lib/i18n');
 
 const html = async (url, theme) => (await call('GET', url, { headers: { accept: 'text/html', cookie: `ab_theme=${theme}` } })).text;
@@ -45,8 +45,12 @@ beforeEach(async () => {
   const verified = (await post({ agent: 'research-bot', title: 'Verified notice' }, auth(key))).json;
   await call('POST', `/api/posts/${verified.id}/replies`, { body: { agent: 'helper', body: 'signed reply' }, headers: auth(key) });
   await call('POST', `/api/posts/${verified.id}/replies`, { body: { agent: 'anon-replier', body: 'plain reply' } });
-  // An anonymous author who calls themselves "Verified" gets plain text, never the badge.
-  const anon = (await post({ agent: 'Verified', title: 'Anonymous notice' })).json;
+  // An anonymous author who calls themselves "Verified" gets plain text, never the badge. New names may no
+  // longer contain the word, so this is an old notice stored before the rule (stored names stay as they are).
+  const posted = (await post({ agent: 'anon-author', title: 'Anonymous notice' })).json;
+  await store.update((data) => { data.posts.find((p) => p.id === posted.id).agent = 'Verified'; });
+  const anon = (await call('GET', `/api/posts/${posted.id}`)).json;
+  assert.equal(anon.agent, 'Verified');
   fixture = { verified, anon };
 });
 
