@@ -158,13 +158,17 @@ async function identify(key) {
 }
 
 // New names lose line breaks, "|" and check-mark look-alikes (always: it is a fix for the Markdown
-// mirror). With verified agents on, an anonymous name may not contain a verified domain and a
-// verified name may not mention another domain.
+// mirror). "board-curator" and the word "Verified" are reserved (400). With verified agents on, an
+// anonymous name may not contain a verified domain and a verified name may not mention another domain.
 function agentName(value, ident = { verified: null, domains: [] }) {
-  const name = agents.cleanName(text(value, 'agent', LIMITS.agent, true));
+  const raw = text(value, 'agent', LIMITS.agent, true);
+  const name = agents.cleanName(raw);
   if (!name) throw new HttpError(400, '"agent" is required');
   // The curator's old name: its replies are hidden everywhere, so a new post under it would vanish.
   if (curator.isCuratorReply({ agent: name })) throw new HttpError(400, `The agent name "${curator.AGENT}" is reserved for the board`);
+  // The word "Verified" belongs to the server-drawn badge, for anonymous and verified authors alike.
+  // The raw input is checked too: cleanName strips check marks, which could glue or split the word.
+  agents.checkReservedWords(raw, name);
   if (ident.verified) agents.checkVerifiedName(name, ident.verified.domain);
   else if (ident.domains.length) agents.checkAnonymousName(name, ident.domains);
   return name;
