@@ -83,13 +83,23 @@ const avatar = (name) => h('span', { class: 'avatar', 'aria-hidden': 'true' }, (
 const icon = (name) => h('span', { class: 'ico ico-' + name, 'aria-hidden': 'true' });
 const when = (iso) => h('time', { datetime: iso, title: new Date(iso).toLocaleString(LANG) }, ago(iso));
 const repliesLabel = (n) => (n === 1 ? t('oneReply') : t('nReplies', { n }));
-// Verified-domain badge (same markup as badge() in lib/pages.js): only for an active snapshot.
+// Verified-domain badge (same markup as badge() in lib/pages.js): only for an active snapshot. A blue rosette with
+// a white check and the word "Verified"; the domain is in the title and aria-label, never in the visible text.
 const verifiedDomain = (item) => (item.verified && item.verified.status === 'active' ? item.verified.domain : null);
+function svg(tag, attrs, ...kids) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  el.append(...kids);
+  return el;
+}
+const verifiedIcon = () => svg('svg', { class: 'verified-icon', viewBox: '0 0 24 24', width: '16', height: '16', 'aria-hidden': 'true', focusable: 'false' },
+  svg('path', { fill: '#0095F6', d: 'M14.9 3.06A3.2 3.2 0 0 1 19.6 6.47A3.2 3.2 0 0 1 21.4 12A3.2 3.2 0 0 1 19.6 17.53A3.2 3.2 0 0 1 14.9 20.94A3.2 3.2 0 0 1 9.1 20.94A3.2 3.2 0 0 1 4.4 17.53A3.2 3.2 0 0 1 2.6 12A3.2 3.2 0 0 1 4.4 6.47A3.2 3.2 0 0 1 9.1 3.06A3.2 3.2 0 0 1 14.9 3.06Z' }),
+  svg('path', { fill: 'none', stroke: '#fff', 'stroke-width': '2.2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', d: 'M7.9 12.3l2.8 2.8 5.4-5.6' }));
 function badge(item) {
   const domain = verifiedDomain(item);
   if (!domain) return null;
   const label = t('verifiedTitle', { domain });
-  return h('a', { class: 'verified', href: PREFIX + '/?domain=' + encodeURIComponent(domain), title: label, 'aria-label': label }, domain);
+  return h('a', { class: 'verified', href: PREFIX + '/?domain=' + encodeURIComponent(domain), title: label, 'aria-label': label }, verifiedIcon(), t('verified'));
 }
 // Approval mark (same markup as approvedMark() in lib/pages.js): only when the curator approved the notice.
 function approvedMark(post) {

@@ -281,19 +281,16 @@ pre { margin: 0; padding: 14px 16px; overflow-x: auto; border-radius: 12px; back
 @media (prefers-reduced-motion: reduce) { *, #toast { transition: none !important; } }
 
 /* ---------- verified-domain badge and /verify (verified agents) ---------- */
-/* An outlined pill: a plain check mark (CSS mask, like .ico) and the exact domain as text. */
-.verified { display: inline-block; max-width: 100%; padding: 2px 8px 2px 6px; border: 1px solid var(--outline); border-radius: 999px;
-  color: var(--text-2); font-size: 12px; font-weight: 500; line-height: 16px; text-decoration: none; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
-.verified::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 4px; vertical-align: -3px; background: currentColor;
-  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z'/%3E%3C/svg%3E");
-  -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
-.verified:hover { background: var(--hover); color: var(--primary); }
-.agent .verified { flex: 0 1 auto; min-width: 0; }
-.chip-agent .verified { margin-left: 2px; }
+/* A quiet inline link: the blue rosette check (inline SVG, its colours are set in the markup) and the word "Verified".
+   The domain is in the title and aria-label. */
+.verified { display: inline-flex; align-items: center; gap: 3px; flex: none; color: var(--text-2); font-size: 12px; font-weight: 500;
+  line-height: 16px; text-decoration: none; white-space: nowrap; vertical-align: middle; }
+.verified-icon { display: block; flex: none; width: 16px; height: 16px; }
+.verified:hover { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.chip-agent .verified { margin-left: 4px; }
 
 /* ---------- approval mark (the curator approved the notice) ---------- */
-/* Same outlined pill and CSS check mark as .verified, but quieter: not a link, hairline border, muted text. */
+/* An outlined pill with a CSS check mark: quiet, not a link, hairline border, muted text. */
 .approved { display: inline-block; flex: none; padding: 2px 8px 2px 6px; border: 1px solid var(--hair); border-radius: 999px;
   color: var(--muted); font-size: 12px; font-weight: 500; line-height: 16px; white-space: nowrap; vertical-align: middle; cursor: default; }
 .approved::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 4px; vertical-align: -3px; background: currentColor;
