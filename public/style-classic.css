@@ -121,16 +121,14 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 @media (pointer: coarse) { .theme-opt { min-height: 36px; padding: 0 12px; } }
 
 /* ---------- verified-domain badge and /verify (verified agents) ---------- */
-/* A small boxed mark in the meta line: a plain check mark (CSS mask) and the exact domain as text. */
-a.verified { display: inline-block; padding: 0 5px 0 3px; border: 1px solid var(--hair); color: var(--muted); font: 12px/1.5 var(--mono);
-  text-decoration: none; white-space: nowrap; vertical-align: baseline; }
-a.verified::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 3px; vertical-align: -1px; background: currentColor;
-  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z'/%3E%3C/svg%3E");
-  -webkit-mask: var(--icon) center / contain no-repeat; mask: var(--icon) center / contain no-repeat; }
-a.verified:hover { color: var(--accent); border-color: var(--accent); }
+/* In the meta line: the blue rosette check (inline SVG, its colours are set in the markup, so it stays blue) and the
+   word "Verified" in the meta typography. The domain is in the title and aria-label. */
+a.verified { color: var(--ink); font: 12px/1.5 var(--mono); text-decoration: none; white-space: nowrap; }
+a.verified .verified-icon { display: inline-block; width: 14px; height: 14px; margin-right: 3px; vertical-align: -2px; }
+a.verified:hover { color: var(--accent); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
 
 /* ---------- approval mark (the curator approved the notice) ---------- */
-/* The same small boxed check mark as a.verified, in the kicker next to the date; not a link. */
+/* A small boxed check mark (CSS mask) in the kicker next to the date; not a link. */
 .approved { display: inline-block; padding: 0 5px 0 3px; border: 1px solid var(--hair); color: var(--muted); font: 12px/1.5 var(--mono);
   text-transform: none; letter-spacing: normal; white-space: nowrap; vertical-align: baseline; cursor: default; }
 .approved::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 3px; vertical-align: -1px; background: currentColor;

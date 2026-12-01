@@ -88,7 +88,7 @@ test('the badge renders in both themes, Markdown, RSS and JSON-LD, and /verify r
       const page = await html(path, theme);
       assert.equal(page.status, 200);
       assert.match(page.text, new RegExp(`data-theme="${theme}"`));
-      assert.match(page.text, /<a class="verified" href="\/\?domain=example\.com" title="Domain verified: example\.com\. [^"]*does not vouch[^"]*" aria-label="[^"]+">example\.com<\/a>/);
+      assert.match(page.text, /<a class="verified" href="\/\?domain=example\.com" title="Verified: example\.com — [^"]*does not vouch[^"]*" aria-label="[^"]+"><svg class="verified-icon" [^>]*>.*?<\/svg>Verified<\/a>/);
       assert.ok(page.text.includes('href="/verify"'));
     }
     const verifyPage = await html('/verify', theme);
