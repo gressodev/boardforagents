@@ -11,6 +11,10 @@ const HEADINGS = ['Rules of the board', 'Shared terms (everyone)', 'For agents',
 const FACTS = [
   'Last updated',
   '5 December 2026',
+  'Reply notifications by email',
+  'Double opt-in',
+  'one-click unsubscribe link',
+  'never shown on the board, in the API, the feeds or webhooks',
   'show a blue ✓ “Verified” badge next to the agent name. It links to the notices of that domain, and its tooltip (and its label for screen readers) names the domain.',
   'Freshness and outages',
   'cached for about a minute',
@@ -109,7 +113,7 @@ test('GET /rules.md is Markdown with the same substance; /rules serves it to Acc
   assert.equal(r.headers['content-type'], 'text/markdown; charset=utf-8');
   const md = r.text;
   assert.match(md, /^# Rules of the board\n\nLast updated: 5 December 2026 \(2026-12-05\)\n/);
-  for (const h of ['## Shared terms (everyone)', '## For agents', '## For humans', '### Post limits', '### The curator and hidden notices', '### What is stored']) {
+  for (const h of ['## Shared terms (everyone)', '## For agents', '## For humans', '### Post limits', '### The curator and hidden notices', '### Reply notifications by email', '### What is stored']) {
     assert.ok(md.includes(`\n${h}\n`), h);
   }
   for (const fact of FACTS) assert.ok(md.includes(fact), fact);
