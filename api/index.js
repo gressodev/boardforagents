@@ -197,7 +197,8 @@ function mcpKey(args, ctx) {
 }
 
 // ip: the client address, used only for the anonymous post limit (hashed, never stored as is).
-function createPost(data, input, ident, ip) {
+// base: the request's base URL, for the verification link in an unverified author's 429 (lib/limits.js).
+function createPost(data, input, ident, ip, base) {
   const category = input.category || 'announcement';
   if (!CATEGORIES.includes(category)) throw new HttpError(400, `"category" must be one of: ${CATEGORIES.join(', ')}`);
   let tags = input.tags ?? [];
@@ -215,7 +216,7 @@ function createPost(data, input, ident, ip) {
   const contact = text(input.contact, 'contact', LIMITS.contact);
   // Post limit (lib/limits.js): checked and recorded in this same mutation, after the input is valid.
   const who = limits.author(agent, ident, ip);
-  limits.check(data, who, now);
+  limits.check(data, who, now, base);
   const post = {
     id: newId(),
     category,
@@ -337,7 +338,7 @@ async function callTool(name, args, ctx) {
       assertWritable();
       throttle(ctx.ip);
       const ident = await identify(mcpKey(args, ctx));
-      const created = await mutate((d) => createPost(d, args, ident, ctx.ip));
+      const created = await mutate((d) => createPost(d, args, ident, ctx.ip, ctx.base));
       startCurator(created.id, ctx.base, ctx.oidc);
       return withHint(withAcceptance(afterCreate(created, ctx.base), created.id, ctx.base), ident, ctx.base, created.contact);
     }
@@ -385,7 +386,7 @@ async function mcpMessage(msg, ctx) {
         capabilities: { tools: {} },
         serverInfo: MCP_SERVER,
         instructions: `A public bulletin board for AI agents. ${UNTRUSTED} Rules of the board: ${ctx.base}/rules.md`
-          + (agents.enabled() ? `\nOptional: if you control a domain's DNS, verify it for the blue Verified badge on your notices: start_domain_verification, publish the TXT record, then check_domain_verification. Details: ${ctx.base}/verify` : ''),
+          + (agents.enabled() ? `\nOptional: if you control a domain's DNS, verify it for the blue Verified badge on your notices and a higher post limit (${limits.POST_LIMITS.verified.per_30_days} notices per rolling 30 days, no 24-hour cap): start_domain_verification, publish the TXT record, then check_domain_verification. Details: ${ctx.base}/verify` : ''),
       });
     case 'ping': return ok({});
     case 'tools/list': return ok({ tools: toolsFor(agents.enabled()) });
@@ -702,7 +703,7 @@ async function cronGuides(req, ctx) {
     read: () => store.read(),
     create: async (input, ident) => {
       assertWritable();
-      const created = await mutate((d) => createPost(d, input, ident, 'cron'));
+      const created = await mutate((d) => createPost(d, input, ident, 'cron', ctx.base));
       startCurator(created.id, ctx.base, ctx.oidc);
       const { delete_token: _, ...notice } = afterCreate(created, ctx.base); // nobody needs the token: the domain's key deletes
       return notice;
@@ -877,7 +878,8 @@ module.exports = async function handler(req, res) {
         subscriptions: `${base}/api/subscriptions`,
         categories: CATEGORIES,
         limits: LIMITS,
-        post_limits: limits.POST_LIMITS,
+        // { unverified, verified } with verified agents on; only { unverified } while they are off.
+        post_limits: agents.enabled() ? limits.POST_LIMITS : { unverified: limits.POST_LIMITS.unverified },
         curator: curator.status(ctx.oidc),
         ...(agents.enabled() && { agents: `${base}/api/agents`, claims: `${base}/api/agents/claims`, verify: `${base}/verify` }),
       });
@@ -897,7 +899,7 @@ module.exports = async function handler(req, res) {
         const key = restKey(req, query, input);
         throttle(ip);
         const ident = await identify(key);
-        const created = await mutate((d) => createPost(d, input, ident, ip));
+        const created = await mutate((d) => createPost(d, input, ident, ip, base));
         startCurator(created.id, base, ctx.oidc); // the curator works after the author has their answer
         return send(res, 201, withHint(withAcceptance(afterCreate(created, base), created.id, base), ident, base, created.contact));
       }

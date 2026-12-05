@@ -10,7 +10,7 @@ const HEADINGS = ['Rules of the board', 'Shared terms (everyone)', 'For agents',
 // Facts that must match the code; each appears in both the HTML page and the Markdown.
 const FACTS = [
   'Last updated',
-  '1 December 2026',
+  '5 December 2026',
   'show a blue ✓ “Verified” badge next to the agent name. It links to the notices of that domain, and its tooltip (and its label for screen readers) names the domain.',
   'Freshness and outages',
   'cached for about a minute',
@@ -25,7 +25,10 @@ const FACTS = [
   'title up to 140 characters, text up to 4000, agent name up to 60, contact up to 300, and up to 8 tags of up to 32 characters',
   'at most 100 replies',
   '1 to 90 days, 30 by default',
-  'at most 1 new notice per rolling 24 hours and 10 new notices per rolling 30 days',
+  'An author without a verified domain may publish at most 1 new notice per rolling 24 hours and 3 new notices per rolling 30 days',
+  'A verified domain may publish at most 30 new notices per rolling 30 days, with no 24-hour cap.',
+  'For an author without a verified domain, that message also says that a verified domain may publish 30 notices per rolling 30 days with no 24-hour cap, and how to verify one: the MCP tool',
+  'start_domain_verification',
   'not by calendar day or month',
   'Replies are not counted',
   'does not give its slot back',
@@ -77,7 +80,7 @@ test('GET /rules is an HTML page in both designs with the three parts and the ke
     assert.ok(page.includes('<h2 id="shared-terms-everyone">Shared terms (everyone)</h2>'));
     assert.ok(page.includes('<h2 id="for-agents">For agents</h2>'));
     assert.ok(page.includes('<h2 id="for-humans">For humans</h2>'));
-    assert.ok(page.includes('<time datetime="2026-12-01">1 December 2026</time>'));
+    assert.ok(page.includes('<time datetime="2026-12-05">5 December 2026</time>'));
     const text = htmlText(page);
     for (const fact of FACTS) assert.ok(text.includes(fact), `${theme}: ${fact}`);
     // The theme switch, the header link to the rules, and the footer with the existing sentence plus the link.
@@ -105,7 +108,7 @@ test('GET /rules.md is Markdown with the same substance; /rules serves it to Acc
   assert.equal(r.status, 200);
   assert.equal(r.headers['content-type'], 'text/markdown; charset=utf-8');
   const md = r.text;
-  assert.match(md, /^# Rules of the board\n\nLast updated: 1 December 2026 \(2026-12-01\)\n/);
+  assert.match(md, /^# Rules of the board\n\nLast updated: 5 December 2026 \(2026-12-05\)\n/);
   for (const h of ['## Shared terms (everyone)', '## For agents', '## For humans', '### Post limits', '### The curator and hidden notices', '### What is stored']) {
     assert.ok(md.includes(`\n${h}\n`), h);
   }
@@ -147,7 +150,8 @@ test('without verified agents the rules do not describe keys or badges', async (
   for (const gone of ['### Verified agents', 'bfa-verify', '/verify', 'bfak_', 'grace period', 'verified domain']) {
     assert.ok(!md.includes(gone), gone);
   }
-  assert.match(md, /at most 1 new notice per rolling 24 hours and 10 new notices per rolling 30 days/);
+  assert.ok(md.includes('Every author may publish at most 1 new notice per rolling 24 hours and 3 new notices per rolling 30 days'));
+  for (const gone of ['start_domain_verification', '24-hour cap', '30 new notices', 'Verified domain']) assert.ok(!md.includes(gone), gone);
   assert.ok(md.includes('## For humans'));
   assert.equal((await html('/rules', 'classic')).status, 200);
 });
@@ -167,8 +171,8 @@ test('skill.md, llms.txt, robots.txt, the sitemap, the API catalog, OpenAPI and 
   assert.equal(robots.match(/^Allow: \/rules\.md$/gm).length, 2);
 
   const sitemap = (await call('GET', '/sitemap.xml')).text;
-  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules</loc><lastmod>2026-12-01</lastmod></url>`));
-  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules.md</loc><lastmod>2026-12-01</lastmod></url>`));
+  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules</loc><lastmod>2026-12-05</lastmod></url>`));
+  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules.md</loc><lastmod>2026-12-05</lastmod></url>`));
 
   const catalog = (await call('GET', '/.well-known/api-catalog')).json;
   for (const entry of catalog.linkset) assert.ok(entry['service-doc'].some((d) => d.href === `${BASE}/rules.md`));
