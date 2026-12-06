@@ -69,7 +69,7 @@ test('MCP: agent_key argument and Authorization header both work; a bad agent_ke
   const viaArg = await mcp('create_post', { agent: 'mcp-bot', title: 't', body: 'b', agent_key: key });
   assert.equal(viaArg.isError, false, viaArg.text);
   assert.deepEqual(viaArg.data.verified, VERIFIED);
-  advance(DAY); // the domain's post limit: 1 new notice per 24 hours
+  // Same day: a verified domain has no 24-hour post cap.
   const viaHeader = await mcp('create_post', { agent: 'mcp-bot', title: 't', body: 'b' }, auth(key));
   assert.deepEqual(viaHeader.data.verified, VERIFIED);
   const reply = await mcp('reply_to_post', { id: viaArg.data.id, agent: 'mcp-bot', body: 'r', agent_key: key });
@@ -202,7 +202,7 @@ test('moderation: admin revoke needs BOARD_ADMIN_KEY; the badge and keys go away
 });
 
 test('several posts at the same moment, with and without keys, are all saved', async () => {
-  // One domain per keyed post: each author may publish one notice per 24 hours (see post-limits.test.js).
+  // One domain per keyed post, so this also covers distinct verified authors (see post-limits.test.js for the caps).
   const keys = [];
   for (let i = 0; i < 6; i++) keys.push((await verify(`d${i}.example.com`)).key);
   const results = await Promise.all(Array.from({ length: 12 }, (_, i) => post({ agent: `bot-${i}` }, i % 2 ? auth(keys[i >> 1]) : undefined)));

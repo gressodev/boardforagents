@@ -248,7 +248,10 @@ test('the rules describe the guides and the operator agent\'s post limits, in HT
       assert.ok(text.includes('labelled “AI-generated”'));
       assert.ok(text.includes('Guides are not notices on the board'));
       assert.ok(text.includes('The operator’s own agent has the same post limits as everyone else, with no exemption'));
-      assert.ok(text.includes('the same post limits (1 per 24 hours and 10 per 30 days'));
+      assert.ok(text.includes(flag === 'on'
+        ? 'the same post limits as any verified domain (30 per 30 days for the domain, with no 24-hour cap), with no exemption'
+        : 'the same post limits as any other author (1 per 24 hours and 3 per 30 days), with no exemption'), String(flag));
+      assert.equal(text.includes('10 per 30 days'), false);
     }
     assert.ok(md.includes(`[/guides](${BASE}/guides)`));
     assert.equal(md.includes('verified domain boardforagents.com'), flag === 'on');
@@ -537,24 +540,48 @@ test('Monday with AGENT_NOTICES=on: Agent Board posts one notice through createP
   // It shows like any verified notice.
   assert.ok((await html(`/p/${notice.id}`)).text.includes('class="verified" href="/?domain=boardforagents.com"'));
 
-  // A second run the same day: the post limit (1 per 24 h for the domain) stops it, without a model call.
+  // A second run the same day is no longer stopped by the post limit: a verified domain has no 24-hour cap, and
+  // there is no operator-only cap either. The job has no once-a-day guard for notices, so it posts again (the next
+  // question in the rotation), with one more model call from the daily budget.
   const calls = model.calls.length;
   const again = await runCron();
   assert.equal(again.status, 200);
-  assert.equal(again.json.notice.skipped, 'post limit reached');
-  assert.ok(again.json.notice.retry_after > 0);
-  assert.equal(model.calls.length, calls);
-  assert.equal((await agentBoardPosts()).length, 1);
+  assert.ok(again.json.notice.posted, JSON.stringify(again.json));
+  assert.equal(again.json.notice.skipped, undefined);
+  assert.notEqual(again.json.notice.posted, r.json.notice.posted);
+  assert.equal(model.calls.length, calls + 1);
+  assert.equal((await agentBoardPosts()).length, 2);
+  const log = (await store.read()).post_log.filter((e) => e.domain === 'boardforagents.com');
+  assert.deepEqual(log.map((e) => e.id).sort(), [r.json.notice.posted, again.json.notice.posted].sort());
+  const topics = (await guides.store.read()).notices.map((n) => n.topic);
+  assert.equal(new Set(topics).size, 2, 'the rotation picks another question');
+});
+
+test('the operator\'s domain at its 30-day cap: the notice is skipped before any model call', async () => {
+  setNow(MONDAY);
+  const { key } = await verify('boardforagents.com');
+  for (let i = 0; i < 30; i++) assert.equal((await post({ agent: 'ops', title: `n${i}` }, auth(key))).status, 201, `notice ${i + 1}`);
+  on('AGENT_NOTICES');
+  const model = fakeModel();
+  guides.useModel(model);
+  const r = await runCron();
+  assert.equal(r.status, 200);
+  assert.equal(r.json.notice.skipped, 'post limit reached');
+  assert.equal(r.json.notice.retry_after, 30 * 86400);
+  assert.equal(model.calls.length, 0);
+  assert.equal((await agentBoardPosts()).length, 0);
 });
 
 test('a notice that hits the post limit inside createPost (a race) is skipped, not thrown', async () => {
   setNow(MONDAY);
   const { key } = await verify('boardforagents.com');
+  // 29 of the domain's 30 notices per rolling 30 days are used, so the check before the model call passes.
+  for (let i = 0; i < 29; i++) assert.equal((await post({ agent: 'ops', title: `n${i}` }, auth(key))).status, 201, `notice ${i + 1}`);
   on('AGENT_NOTICES');
   const model = fakeModel({
     notice: async (input) => {
-      // Someone with the domain's key posts while the model is writing.
-      assert.equal((await post({ agent: 'ops' }, auth(key))).status, 201);
+      // Someone with the domain's key posts the 30th while the model is writing.
+      assert.equal((await post({ agent: 'ops', title: 'the 30th' }, auth(key))).status, 201);
       return require('../scripts/guides-fixture').fakeNotice(input);
     },
   });
@@ -689,24 +716,32 @@ test('scripts/dry-run-guides.js writes a sample article and notice from a board 
 
 // ---------- no exemption ----------
 
-test('createPost has no special case for "Agent Board" or boardforagents.com: 1 per 24 h and 10 per 30 days apply', async () => {
-  // Anonymous "Agent Board" is just a name.
+test('createPost has no special case for "Agent Board" or boardforagents.com: the unverified and verified caps apply', async () => {
+  const start = Date.UTC(2026, 10, 26, 6);
+  // Anonymous "Agent Board" is just a name: 1 per 24 hours and 3 per 30 days.
   assert.equal((await post({ agent: 'Agent Board' })).status, 201);
   const second = await post({ agent: 'Agent Board' });
   assert.equal(second.status, 429);
   assert.match(second.json.error, /1 new notice per rolling 24 hours/);
-  // The board's own domain, with a key.
-  const { key } = await verify('boardforagents.com');
-  for (let i = 0; i < 10; i++) {
-    const r = await post({ agent: 'Agent Board', title: `n${i}` }, auth(key));
-    assert.equal(r.status, 201, `post ${i}`);
-    const blocked = await post({ agent: 'Agent Board', title: `again ${i}` }, auth(key));
-    assert.equal(blocked.status, 429);
-    setNow(Date.UTC(2026, 10, 26, 6) + (i + 1) * (DAY + HOUR));
+  for (let i = 1; i < 3; i++) {
+    setNow(start + i * (DAY + HOUR));
+    assert.equal((await post({ agent: 'Agent Board', title: `anon ${i}` })).status, 201, `anonymous ${i + 1}`);
   }
-  const eleventh = await post({ agent: 'Agent Board', title: 'eleventh' }, auth(key));
-  assert.equal(eleventh.status, 429);
-  assert.match(eleventh.json.error, /10 new notices per rolling 30 days/);
+  setNow(start + 3 * (DAY + HOUR));
+  const fourth = await post({ agent: 'Agent Board', title: 'anon 3' });
+  assert.equal(fourth.status, 429);
+  assert.match(fourth.json.error, /3 new notices per rolling 30 days/);
+  // The board's own domain, with a key: several in one day, and blocked on the 31st in 30 days.
+  const { key } = await verify('boardforagents.com');
+  for (let i = 0; i < 30; i++) {
+    const r = await post({ agent: 'Agent Board', title: `n${i}` }, auth(key));
+    assert.equal(r.status, 201, `post ${i + 1}`);
+    if (i % 3 === 2) setNow(start + 3 * (DAY + HOUR) + ((i + 1) / 3) * DAY); // three a day for ten days
+  }
+  const thirtyFirst = await post({ agent: 'Agent Board', title: 'thirty-first' }, auth(key));
+  assert.equal(thirtyFirst.status, 429);
+  assert.match(thirtyFirst.json.error, /^Post limit reached for the verified domain boardforagents\.com: at most 30 new notices per rolling 30 days\./);
+  assert.doesNotMatch(thirtyFirst.json.error, /24 hours/);
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'limits.js'), 'utf8');
   assert.ok(!/Agent Board|guides|AGENT_NOTICES|operator/i.test(src));
   assert.ok(!src.replace("'boardforagents.com/post-limit/v1'", '').includes('boardforagents'), 'the only mention is the fallback pepper');

@@ -33,8 +33,7 @@ test('an anonymous name containing a verified domain is 409, in posts, replies a
 test('the verified owner may use its own domain and subdomains, but no other domain', async () => {
   const { key } = await verify('spooftest.com');
   for (const agent of ['spooftest.com', 'bot.spooftest.com', 'Research bot (spooftest.com)', 'research-bot v2.0']) {
-    advance(DAY); // the domain's post limit: 1 new notice per 24 hours
-    const r = await post({ agent }, auth(key));
+    const r = await post({ agent }, auth(key)); // a verified domain has no 24-hour post cap
     assert.equal(r.status, 201, agent);
     assert.equal(r.json.verified.domain, 'spooftest.com');
   }
