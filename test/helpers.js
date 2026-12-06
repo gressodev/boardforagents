@@ -1,7 +1,7 @@
 // Test harness: calls the serverless handler directly with fake requests. No network, no Blob:
 // storage is in memory, DNS goes to the stub (DNS_STUB=1) or an injected fetch, and the clock is injectable.
 // Never point tests at real credentials: they are removed here before any module loads.
-for (const name of ['BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'VERCEL_OIDC_TOKEN', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'VERCEL_ENV', 'BOARD_ADMIN_KEY', 'SUBSCRIPTION_PEPPER', 'MCP_REGISTRY_AUTH', 'GLAMA_CLAIM', 'GUIDES_AUTOPUBLISH', 'AGENT_NOTICES', 'GUIDES_MODEL', 'GUIDES_DAILY_LIMIT']) {
+for (const name of ['BLOB_READ_WRITE_TOKEN', 'BLOB_STORE_ID', 'VERCEL_OIDC_TOKEN', 'AI_GATEWAY_API_KEY', 'ANTHROPIC_API_KEY', 'VERCEL_ENV', 'BOARD_ADMIN_KEY', 'SUBSCRIPTION_PEPPER', 'MCP_REGISTRY_AUTH', 'GLAMA_CLAIM', 'GUIDES_AUTOPUBLISH', 'AGENT_NOTICES', 'GUIDES_MODEL', 'GUIDES_DAILY_LIMIT', 'RESEND_API_KEY', 'NOTIFY_FROM', 'NOTIFY_SECRET']) {
   delete process.env[name];
 }
 process.env.CRON_SECRET = 'test-cron-secret';
@@ -15,6 +15,8 @@ const { clock } = require('../lib/clock');
 const outbound = require('../lib/outbound');
 const subscriptions = require('../lib/subscriptions');
 const guides = require('../lib/guides');
+const notify = require('../lib/notify');
+const mailer = require('../lib/mailer');
 
 // Any real network call is a test bug.
 const realFetch = globalThis.fetch;
@@ -153,6 +155,9 @@ function reset({ flag = 'on' } = {}) {
   subscriptions.store.resetMemory();
   guides.store.resetMemory();
   guides.useModel(null);
+  notify.store.resetMemory();
+  mailer.useTransport(null);
+  for (const name of ['RESEND_API_KEY', 'NOTIFY_FROM', 'NOTIFY_SECRET']) delete process.env[name];
   outbound.use(offline);
   agents.forget();
   dns.stub.clear();
@@ -188,4 +193,4 @@ const cron = (secret = 'test-cron-secret') => call('GET', '/api/cron/recheck', {
 const HOUR = 3600000;
 const DAY = 24 * HOUR;
 
-module.exports = { call, auth, mcp, reset, verify, post, cron, setNow, advance, dns, agents, store, clock, realFetch, HOUR, DAY, outbound, subscriptions, guides, fakeNet, answer, echo, fakeBlob, suspended };
+module.exports = { call, auth, mcp, reset, verify, post, cron, setNow, advance, dns, agents, store, clock, realFetch, HOUR, DAY, outbound, subscriptions, guides, notify, mailer, fakeNet, answer, echo, fakeBlob, suspended };

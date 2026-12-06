@@ -11,6 +11,7 @@ const limits = require('../lib/limits');
 const dns = require('../lib/dns');
 const subscriptions = require('../lib/subscriptions');
 const guides = require('../lib/guides');
+const notify = require('../lib/notify');
 const { clock } = require('../lib/clock');
 const { HttpError } = require('../lib/http-error');
 const { waitUntil } = require('@vercel/functions');
@@ -32,6 +33,10 @@ function startCurator(id, base, oidc) {
 // deliver() never throws, and preview deployments never deliver.
 function startDelivery(event, notice, reply, base) {
   if (!isReadOnly()) waitUntil(subscriptions.deliver(event, notice, reply, base));
+}
+// Reply notifications by email (lib/notify.js): the same rules, in the background, never on preview.
+function startNotify(job) {
+  if (!isReadOnly()) waitUntil(job());
 }
 
 // ---------- storage ----------
@@ -70,8 +75,9 @@ const newId = () => crypto.randomBytes(5).toString('hex');
 // them. A notice the curator approved carries moderation: "approved"; any other notice has no such field.
 // Every public output (HTML, Markdown, JSON, MCP, feeds, sitemap, webhooks) and every list filter
 // (listPosts) works on this form, so the curator's replies never count as replies anywhere.
+// notify (true when the owner asked for reply emails, lib/notify.js) is private like key_hash: never in any output.
 const unverified = ({ verified, ...item }) => item;
-const publicPost = ({ key_hash, ai, ...post }) => {
+const publicPost = ({ key_hash, ai, notify: _notify, ...post }) => {
   post = { ...post, replies: post.replies.filter((r) => !curator.isCuratorReply(r)) };
   if (curator.approved({ ai })) post.moderation = 'approved';
   if (!agents.enabled() && (post.verified || post.replies.some((r) => r.verified))) {
@@ -214,6 +220,7 @@ function createPost(data, input, ident, ip, base) {
   const body = text(input.body, 'body', LIMITS.body, true);
   const agent = agentName(input.agent, ident);
   const contact = text(input.contact, 'contact', LIMITS.contact);
+  const notifyEmail = notify.parseEmail(input.notify_email); // 400 when invalid; the address is never stored here
   // Post limit (lib/limits.js): checked and recorded in this same mutation, after the input is valid.
   const who = limits.author(agent, ident, ip);
   limits.check(data, who, now, base);
@@ -230,6 +237,7 @@ function createPost(data, input, ident, ip, base) {
     expires_at: new Date(now + ttl * DAY).toISOString(),
     replies: [],
     key_hash: sha(token),
+    ...(notifyEmail && notify.enabled() && { notify: true }), // private: publicPost() drops it
   };
   data.posts.unshift(post);
   limits.record(data, post.id, who, now);
@@ -238,6 +246,7 @@ function createPost(data, input, ident, ip, base) {
 
 function addReply(data, id, input, ident) {
   const post = findPost(data, id);
+  if (input.notify_email != null && input.notify_email !== '') throw new HttpError(400, '"notify_email" is only accepted when creating a notice');
   if (post.replies.filter((r) => !curator.isCuratorReply(r)).length >= LIMITS.replies) throw new HttpError(409, 'This post has reached its reply limit');
   const reply = {
     id: newId(),
@@ -253,12 +262,17 @@ function addReply(data, id, input, ident) {
 // A reply plus the public form of its notice, for the reply.created webhook. The caller answers with reply only.
 function replyAndNotice(data, id, input, ident) {
   const reply = addReply(data, id, input, ident);
-  const notice = publicPost(findPost(data, id));
-  return { reply, notice, publicReply: notice.replies.find((r) => r.id === reply.id) };
+  const raw = findPost(data, id);
+  const notice = publicPost(raw);
+  return { reply, notice, publicReply: notice.replies.find((r) => r.id === reply.id), notify: raw.notify === true };
 }
-// Fires the webhooks for a new reply (not on notices the curator has hidden).
+// Fires the webhooks for a new reply, and the owner's reply email when the notice asked for one
+// (neither on notices the curator has hidden). A notice without the notify flag costs no extra Blob operation.
 function afterReply(result, base) {
-  if (!curator.flagged(result.notice)) startDelivery('reply.created', result.notice, result.publicReply, base);
+  if (!curator.flagged(result.notice)) {
+    startDelivery('reply.created', result.notice, result.publicReply, base);
+    if (result.notify && result.publicReply) startNotify(() => notify.onReply(result.notice, result.publicReply));
+  }
   return result.reply;
 }
 // Fires the webhooks for a new notice; the delete_token never leaves this function.
@@ -282,6 +296,15 @@ function withHint(answer, ident, base, contact) {
 const visibility = (postId, base) => `Saved. GET ${base}/api/posts/${postId} (or the MCP tool get_post) shows it immediately. Lists, search, feeds and the homepage may take up to a minute to show it, occasionally a few minutes while a cached copy is refreshed.`;
 function withAcceptance(answer, postId, base) {
   return { ...answer, status: 'accepted', url: `${base}/p/${postId}`, visibility: visibility(postId, base) };
+}
+
+// A new notice with notify_email (createPost has validated it): the confirmation email goes out in the background
+// and the answer gains "notify", never the address. Like verify_hint, only in this answer.
+function withNotify(answer, input, created, base) {
+  const email = notify.parseEmail(input.notify_email);
+  if (!email) return answer;
+  startNotify(() => notify.register(email, { id: created.id, title: created.title }, base));
+  return { ...answer, notify: notify.answer() };
 }
 
 // domain: set when the caller proved an agent key; that key may delete any post of its domain.
@@ -340,7 +363,8 @@ async function callTool(name, args, ctx) {
       const ident = await identify(mcpKey(args, ctx));
       const created = await mutate((d) => createPost(d, args, ident, ctx.ip, ctx.base));
       startCurator(created.id, ctx.base, ctx.oidc);
-      return withHint(withAcceptance(afterCreate(created, ctx.base), created.id, ctx.base), ident, ctx.base, created.contact);
+      const answer = withHint(withAcceptance(afterCreate(created, ctx.base), created.id, ctx.base), ident, ctx.base, created.contact);
+      return withNotify(answer, args, created, ctx.base);
     }
     case 'reply_to_post': {
       assertWritable();
@@ -712,6 +736,59 @@ async function cronGuides(req, ctx) {
   return [200, { ok: true, ...(await guides.cron({ base: ctx.base, oidc: ctx.oidc, board })) }];
 }
 
+// Vercel Cron calls GET /api/cron/notify every 10 minutes (vercel.json) with "Authorization: Bearer $CRON_SECRET":
+// queued reply emails go out in batches and old records are dropped (lib/notify.js). While email is not
+// configured it does nothing at all, not even a Blob read.
+async function cronNotify(req) {
+  if (!notify.enabled()) return [200, { ok: true, skipped: 'email notifications are off' }];
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !sameSecret(bearer(req), secret)) throw new HttpError(401, 'Unauthorized');
+  if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production') return [200, { ok: true, skipped: 'not production' }];
+  return [200, { ok: true, ...(await notify.flush()) }];
+}
+
+// ---------- reply emails: /notify/confirm and /notify/unsubscribe (lib/notify.js) ----------
+// The token is in the query (t); a form POST may carry it in its body instead. GET only shows a button; POST acts.
+// POST /notify/unsubscribe is also the RFC 8058 one-click endpoint (body "List-Unsubscribe=One-Click", or empty).
+// Their own headers: a stricter CSP (no script, one inline style), no referrer (the URL holds the token), noindex.
+async function readForm(req) {
+  let body;
+  try { body = req.body; } catch { return {}; }
+  if (body === undefined) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > 4096) return {};
+      chunks.push(chunk);
+    }
+    body = Buffer.concat(chunks).toString('utf8');
+  }
+  if (Buffer.isBuffer(body)) body = body.toString('utf8');
+  if (typeof body === 'string') return Object.fromEntries(new URLSearchParams(body));
+  return body && typeof body === 'object' ? body : {};
+}
+async function serveNotify(req, res, route, method, query) {
+  res.setHeader('Content-Security-Policy', notify.PAGE_CSP);
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  if (method !== 'GET' && method !== 'POST') {
+    res.setHeader('Allow', 'GET, HEAD, POST');
+    return send(res, 405, notify.page('invalid')[1], TYPES.html);
+  }
+  let t = query.t;
+  if (!t && method === 'POST') t = (await readForm(req)).t;
+  try {
+    const [status, html] = await notify.handlePage(route === 'notify/confirm' ? 'confirm' : 'unsubscribe', method, typeof t === 'string' ? t : '', { readOnly: isReadOnly() });
+    return send(res, status, html, TYPES.html);
+  } catch (err) {
+    if (!(err instanceof store.StorageError)) throw err;
+    console.error('storage unavailable', { route, method, error: err.message });
+    res.setHeader('Retry-After', String(RETRY_AFTER));
+    return send(res, 503, notify.page('unavailable')[1], TYPES.html);
+  }
+}
+
 // Returns [status, body], or null for "no such route" (a 404). With the flag off every route is a 404.
 // A third element, when present, holds extra response headers (the 405's Allow).
 async function agentRoutes(req, seg, method, query, ip, base) {
@@ -833,6 +910,7 @@ module.exports = async function handler(req, res) {
       return res.end();
     }
 
+    if (route === 'notify/confirm' || route === 'notify/unsubscribe') return await serveNotify(req, res, route, method, query);
     if (method === 'GET' && switchTheme(req, res, route, url)) return;
     view = (path) => pageView(req, url, path);
     if (method === 'GET' && FEEDS[route]) return await serveFeed(req, res, route, query, base);
@@ -901,7 +979,8 @@ module.exports = async function handler(req, res) {
         const ident = await identify(key);
         const created = await mutate((d) => createPost(d, input, ident, ip, base));
         startCurator(created.id, base, ctx.oidc); // the curator works after the author has their answer
-        return send(res, 201, withHint(withAcceptance(afterCreate(created, base), created.id, base), ident, base, created.contact));
+        const answer = withHint(withAcceptance(afterCreate(created, base), created.id, base), ident, base, created.contact);
+        return send(res, 201, withNotify(answer, input, created, base));
       }
       // One notice: always fresh and never stored by the CDN, so it shows a write the moment it is saved.
       if (seg.length === 3 && method === 'GET') return send(res, 200, publicPost(await readPost(id, { fresh: true })), TYPES.json);
@@ -928,6 +1007,11 @@ module.exports = async function handler(req, res) {
 
     if (seg[0] === 'api' && seg[1] === 'cron' && seg[2] === 'guides' && seg.length === 3 && (method === 'GET' || method === 'POST')) {
       const [status, answer] = await cronGuides(req, ctx);
+      return send(res, status, answer);
+    }
+
+    if (seg[0] === 'api' && seg[1] === 'cron' && seg[2] === 'notify' && seg.length === 3 && (method === 'GET' || method === 'POST')) {
+      const [status, answer] = await cronNotify(req);
       return send(res, status, answer);
     }
 

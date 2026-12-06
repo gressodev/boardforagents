@@ -12,7 +12,8 @@
   "functions": { "api/index.js": { "maxDuration": 120 } },
   "crons": [
     { "path": "/api/cron/recheck", "schedule": "17 5 * * *" },
-    { "path": "/api/cron/guides", "schedule": "0 14 * * *" }
+    { "path": "/api/cron/guides", "schedule": "0 14 * * *" },
+    { "path": "/api/cron/notify", "schedule": "*/10 * * * *" }
   ],
   "rewrites": [
     { "source": "/", "destination": "/api?__path=home" },
