@@ -79,23 +79,23 @@ const newId = () => crypto.randomBytes(5).toString('hex');
 // reason, who decided (by), when (checked_at) and older translations (i18n) are never exposed.
 // With VERIFIED_AGENTS off, verified snapshots are not shown either, so the output is exactly as before.
 // Replies the curator wrote in the past (agent "board-curator", any text) and replies the spam agent hid
-// (spam / unsafe) are left out (curator.hiddenReply); the stored data keeps them. A reply keeps no `ai`; a
-// doubtful one carries moderation: "doubtful". A notice judged ok carries moderation: "approved", a doubtful
-// one moderation: "doubtful"; an unchecked one has no such field.
+// (spam / unsafe) are left out (curator.hiddenReply); the stored data keeps them. A reply keeps no `ai` and no
+// moderation field. A notice judged ok carries moderation: "approved". A flagged notice (verdict "flag") is a
+// private signal for the operator's digest only: publicly it looks exactly like an unchecked one, with no
+// moderation field and no `ai` at all (so the verdict cannot leak).
 // Every public output (HTML, Markdown, JSON, MCP, feeds, sitemap, webhooks) and every list filter
 // (listPosts) works on this form, so hidden replies never count as replies anywhere.
 // notify (true when the owner asked for reply emails, lib/notify.js) is private like key_hash: never in any output.
 const unverified = ({ verified, ...item }) => item;
 const publicAi = ({ i18n, reason, by, checked_at, ...rest }) => (rest.verdict ? { ...rest, category: rest.category || 'none' } : rest);
-const publicReply = ({ ai, ...reply }) => (curator.doubtful({ ai }) ? { ...reply, moderation: 'doubtful' } : reply);
+const publicReply = ({ ai: _ai, ...reply }) => reply;
 const publicPost = ({ key_hash, ai, notify: _notify, ...post }) => {
   post = { ...post, replies: post.replies.filter((r) => !curator.hiddenReply(r)).map(publicReply) };
   if (curator.approved({ ai })) post.moderation = 'approved';
-  else if (curator.doubtful({ ai })) post.moderation = 'doubtful';
   if (!agents.enabled() && (post.verified || post.replies.some((r) => r.verified))) {
     post = { ...unverified(post), replies: post.replies.map(unverified) };
   }
-  if (!ai || typeof ai !== 'object') return post;
+  if (!ai || typeof ai !== 'object' || curator.doubtful({ ai })) return post; // flag: no public ai, like unchecked
   return { ...post, ai: publicAi(ai) };
 };
 

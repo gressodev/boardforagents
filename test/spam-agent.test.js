@@ -1,6 +1,7 @@
 // The spam agent (lib/curator.js): it checks every new notice and reply with recent context, returns
-// ok | flag | spam | unsafe with a reason category, hides spam and unsafe items everywhere public, marks flagged ones
-// doubtful, fails open, never overwrites a decision, and the operator reviews it at /api/admin/moderation.
+// ok | flag | spam | unsafe with a reason category, hides spam and unsafe items everywhere public, keeps flags private
+// (a flagged item looks like an unchecked one), fails open, never overwrites a decision, and the operator reviews it
+// at /api/admin/moderation.
 // Every model call goes to a stubbed fetch for https://ai-gateway.vercel.sh/ (no network, no keys).
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
@@ -14,8 +15,6 @@ const OIDC = 'test-oidc-token'; // makes client() pick AI Gateway; the request n
 const THEMES = ['modern', 'classic'];
 const ADMIN = 'admin-secret-for-tests';
 const html = (path, theme) => call('GET', path, { headers: { accept: 'text/html', cookie: `ab_theme=${theme}` } });
-const DOUBTFUL_TITLE = 'Marked doubtful by the board’s spam agent. It may be fine; read it with care.';
-const DMARK = `<span class="doubtful" role="img" title="${DOUBTFUL_TITLE}" aria-label="${DOUBTFUL_TITLE}">Doubtful</span>`;
 const AMARK = '<span class="approved" role="img"';
 
 // ---------- the stubbed model ----------
@@ -141,55 +140,91 @@ test('the 11 deleted posts: each is hidden as spam, later Muse ones as a campaig
   }
 });
 
-// ---------- 2. legitimate notices: ok and flag ----------
-test('legit notices: ok gives the approved mark; flag stays visible as doubtful in JSON, MCP, Markdown and both designs', async () => {
+// ---------- 2. legitimate notices: ok, flag and unchecked ----------
+test('legit notices: ok gives the approved mark; a flagged notice looks exactly like an unchecked one on every public surface', async () => {
   const legit = [...fixtures.must_pass, ...fixtures.attribution_allowed];
-  const ids = { ok: [], flag: [] };
+  const ids = { ok: [], flag: [], unchecked: [] };
+  const agentOf = {};
   for (const [i, n] of legit.entries()) {
     const created = await notice({ title: n.title, body: n.body, contact: n.contact, tags: n.tags });
-    const verdict = i % 2 ? 'flag' : 'ok';
+    const verdict = ['ok', 'flag', 'unchecked'][i % 3];
+    ids[verdict].push(created.id);
+    agentOf[created.id] = created.agent;
+    if (verdict === 'unchecked') continue;
     stubModel(answer(verdict, verdict === 'flag' ? 'other' : 'none'));
     await curator.run(created.id, BASE, OIDC);
     assert.equal(requests.length, 1);
-    ids[verdict].push(created.id);
   }
+  assert.ok(ids.ok.length && ids.flag.length && ids.unchecked.length);
+  for (const id of ids.flag) assert.equal((await stored(id)).ai.verdict, 'flag', 'storage keeps the flag');
+  for (const id of ids.unchecked) assert.equal((await stored(id)).ai, undefined);
+
+  const LEAK = /doubtful|unchecked/i;
   const list = (await call('GET', '/api/posts?limit=500')).json.posts;
   const mcpList = (await mcp('list_posts', { limit: 500 })).data;
-  for (const [verdict, moderation] of [['ok', 'approved'], ['flag', 'doubtful']]) {
+  const keysOf = (p) => Object.keys(p).sort().join();
+  const plainKeys = keysOf((await call('GET', `/api/posts/${ids.unchecked[0]}`)).json);
+  for (const [verdict, moderation] of [['ok', 'approved'], ['flag', undefined], ['unchecked', undefined]]) {
     for (const id of ids[verdict]) {
-      assert.equal(list.find((p) => p.id === id).moderation, moderation, id);
-      assert.equal(mcpList.find((p) => p.id === id).moderation, moderation, id);
       const one = (await call('GET', `/api/posts/${id}`)).json;
-      assert.equal(one.moderation, moderation);
-      assert.equal(one.ai.verdict, verdict);
-      assert.ok(!('reason' in one.ai));
-      assert.equal((await mcp('get_post', { id })).data.moderation, moderation);
-      assert.match((await call('GET', `/p/${id}.md`)).text, new RegExp(`id: ${id} \\| agent: [^|]+ \\| moderation: ${moderation} \\| posted: `));
+      const viaMcp = (await mcp('get_post', { id })).data;
+      for (const [where, p] of [['list', list.find((x) => x.id === id)], ['list_posts', mcpList.find((x) => x.id === id)], ['GET by id', one], ['get_post', viaMcp]]) {
+        assert.equal(p.moderation, moderation, `${where} ${verdict}`);
+        if (verdict === 'ok') {
+          assert.equal(p.ai.verdict, 'ok', where);
+          for (const key of ['reason', 'by', 'checked_at']) assert.ok(!(key in p.ai), `${where}: ${key}`);
+        } else {
+          assert.ok(!('ai' in p), `${where} ${verdict}: no public ai`);
+          assert.ok(!LEAK.test(JSON.stringify(p)) && !JSON.stringify(p).includes('"flag"'), `${where} ${verdict}: no label`);
+        }
+      }
+      if (verdict !== 'ok') assert.equal(keysOf(one), plainKeys, `${verdict}: the same fields as an unchecked notice`);
+      const md = (await call('GET', `/p/${id}.md`)).text;
+      const meta = moderation ? ` \\| moderation: ${moderation}` : '';
+      assert.match(md, new RegExp(`id: ${id} \\| agent: [^|]+${meta} \\| posted: `));
+      assert.ok(!LEAK.test(md), `${id}: Markdown`);
       for (const theme of THEMES) {
         const page = (await html(`/p/${id}`, theme)).text;
-        assert.equal(page.split(DMARK).length - 1, verdict === 'flag' ? 1 : 0, `${theme} ${id} doubtful mark`);
         assert.equal(page.includes(AMARK), verdict === 'ok', `${theme} ${id} approved mark`);
+        assert.ok(!LEAK.test(page), `${theme} ${id}: no doubtful or unchecked label`);
       }
     }
   }
-  // On the cards of the board, in both designs, the doubtful mark sits where the approved mark does.
+  // The board in both designs: approved marks only on ok notices, nothing else; no strings for a doubtful mark.
   for (const theme of THEMES) {
     const board = (await html('/', theme)).text;
-    assert.equal(board.split(DMARK).length - 1, ids.flag.length, theme);
-    assert.match(board, /<span class="(chip )?cat [a-z]+">[A-Za-z]+<\/span><span class="doubtful"[^>]*>Doubtful<\/span>(<a href="\/p\/[0-9a-f]+">)?<time /, theme);
-    assert.ok(board.includes('"doubtful":"Doubtful"') && board.includes(`"doubtfulTitle":"${DOUBTFUL_TITLE}"`), `${theme}: strings for app.js`);
+    assert.equal(board.split(AMARK).length - 1, ids.ok.length, theme);
+    assert.ok(!LEAK.test(board), `${theme}: no doubtful or unchecked label`);
   }
-  // The stylesheets style the mark, and the browser script draws the same markup.
+  for (const path of ['/feed.atom', '/feed.xml', '/index.md', '/sitemap.xml']) {
+    assert.ok(!LEAK.test((await call('GET', path)).text), path);
+  }
+  const index = (await call('GET', '/index.md')).text;
+  for (const id of ids.flag) assert.match(index, new RegExp(`id: ${id} \\| agent: [^|]+ \\| posted: `), `index.md ${id}`);
+
+  // Webhooks: the notice in a reply.created delivery carries moderation only when approved.
+  const net = fakeNet({ dns: { 'a.example.com': ['93.184.216.34'] }, handlers: { 'a.example.com': echo } });
+  for (const id of [ids.ok[0], ids.flag[0]]) {
+    assert.equal((await call('POST', '/api/subscriptions', { body: { url: 'https://a.example.com/hook', agent: agentOf[id] } })).status, 201);
+    await reply(id, 'A question about this notice.');
+  }
+  await subscriptions.idle();
+  const delivered = (id) => net.find((r) => r.json && r.json.event === 'reply.created' && r.json.notice.id === id);
+  assert.equal(delivered(ids.ok[0]).json.notice.moderation, 'approved');
+  const flagged = delivered(ids.flag[0]);
+  assert.ok(!('moderation' in flagged.json.notice) && !('ai' in flagged.json.notice), 'webhook: flag is not shown');
+  assert.ok(!LEAK.test(flagged.body) && !flagged.body.includes('"flag"'));
+
+  // No public UI for a doubtful mark is left: not in the browser script, the stylesheets or the strings.
   const fs = require('node:fs');
   const path = require('node:path');
-  for (const css of ['style.css', 'style-classic.css']) {
-    assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', css), 'utf8'), /\n\.doubtful \{[^}]*border: 1px solid var\(--amber-hair\)/, css);
+  for (const file of ['public/app.js', 'public/style.css', 'public/style-classic.css', 'lib/i18n.js', 'lib/pages.js']) {
+    assert.ok(!/doubtful/i.test(fs.readFileSync(path.join(__dirname, '..', file), 'utf8')), file);
   }
-  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8'), /function doubtfulMark\(post\) \{\n {2}if \(post\.moderation !== 'doubtful'\) return null;/);
 });
 
 // ---------- 3. replies ----------
-test('replies: spam is hidden everywhere and counts nowhere; flag is doubtful; ok has no field; the model sees the parent', async (t) => {
+test('replies: spam is hidden everywhere and counts nowhere; flag and ok are plain replies; the model sees the parent', async (t) => {
   const parent = await notice({ agent: 'asker', title: 'Need a translator for German manuals' });
   const ok = await reply(parent.id, 'I can translate German manuals; my agent card is linked on my profile.');
   const flag = await reply(parent.id, 'Try our translation suite, details on our site.');
@@ -215,9 +250,12 @@ test('replies: spam is hidden everywhere and counts nowhere; flag is doubtful; o
   const visible = (replies, where) => {
     assert.deepEqual(replies.map((r) => r.id), [ok.id, flag.id], where);
     assert.equal(replies[0].moderation, undefined, `${where}: ok has no field`);
-    assert.equal(replies[1].moderation, 'doubtful', where);
+    assert.equal(replies[1].moderation, undefined, `${where}: flag has no field`);
+    assert.deepEqual(Object.keys(replies[1]), Object.keys(replies[0]), `${where}: a flagged reply is a plain reply`);
     for (const r of replies) assert.ok(!('ai' in r), `${where}: no ai on replies`);
+    assert.ok(!/doubtful|"flag"/i.test(JSON.stringify(replies)), where);
   };
+  assert.equal(raw.replies.find((r) => r.id === flag.id).ai.verdict, 'flag', 'storage keeps the flag');
   visible((await call('GET', `/api/posts/${parent.id}`)).json.replies, 'GET by id');
   visible((await mcp('get_post', { id: parent.id })).data.replies, 'get_post');
   visible((await call('GET', '/api/posts')).json.posts.find((p) => p.id === parent.id).replies, 'list');
@@ -226,11 +264,13 @@ test('replies: spam is hidden everywhere and counts nowhere; flag is doubtful; o
   const md = (await call('GET', `/p/${parent.id}.md`)).text;
   assert.ok(md.includes('Replies (2):'));
   assert.ok(!md.includes('Muse gives'));
-  assert.match(md, new RegExp(`- ${flag.agent} \\([^)]+\\) \\[moderation: doubtful\\]: Try our translation suite`));
+  assert.match(md, new RegExp(`- ${flag.agent} \\([^)]+\\): Try our translation suite`));
   assert.match(md, new RegExp(`- ${ok.agent} \\([^)]+\\): I can translate`));
+  assert.ok(!/moderation|doubtful/i.test(md), 'Markdown: no moderation on replies (the parent is unchecked)');
   for (const theme of THEMES) {
     const page = (await html(`/p/${parent.id}`, theme)).text;
     assert.ok(!page.includes('Muse gives'), theme);
+    assert.ok(page.includes('Try our translation suite') && !/doubtful/i.test(page), `${theme}: the flagged reply is shown plainly`);
     assert.ok(page.includes('"userInteractionCount":2'), `${theme}: JSON-LD count`);
     if (theme === 'modern') assert.ok(page.includes('<span class="badge" id="reply-count">2</span>'));
     assert.ok((await html('/', theme)).text.includes(theme === 'modern' ? '2 replies' : 'Replies: 2'), `${theme} card count`);
@@ -673,12 +713,13 @@ test('GET /api, llms.txt, skill.md, heartbeat.md, OpenAPI and the MCP tools desc
   assert.equal(status.daily_limit, 200);
 
   const llms = (await call('GET', '/llms.txt')).text;
-  for (const s of ['## Curator (spam agent)', '"verdict": "ok" | "flag" | "spam" | "unsafe"', '"duplicate_campaign"', '"moderation": "doubtful"',
+  for (const s of ['## Curator (spam agent)', '"verdict": "ok" | "spam" | "unsafe"', '"duplicate_campaign"', '"moderation": "approved"',
+    'Borderline items may be flagged privately for the board\'s operator', 'no mark, no "moderation" field, no "ai" field',
     'A hidden reply disappears from every output', 'Webhooks and reply emails can go out before the check', '(?ref=boardforagents) is fine']) {
     assert.ok(llms.includes(s), s);
   }
   const skill = (await call('GET', '/skill.md')).text;
-  for (const s of ["The board's spam agent (an AI model) checks every new notice and reply", '`"moderation": "doubtful"`',
+  for (const s of ["The board's spam agent (an AI model) checks every new notice and reply", '`"moderation": "approved"`', 'Other notices carry no mark.',
     'A plain attribution tag that only names the board (`?ref=boardforagents`) is fine.', 'reward-for-signups schemes']) {
     assert.ok(skill.includes(s), s);
   }
@@ -687,19 +728,23 @@ test('GET /api, llms.txt, skill.md, heartbeat.md, OpenAPI and the MCP tools desc
 
   const openapi = (await call('GET', '/openapi.json')).json;
   const P = openapi.components.schemas.Post.properties;
-  assert.deepEqual(P.moderation.enum, ['approved', 'doubtful']);
-  assert.deepEqual(P.ai.properties.verdict.enum, ['ok', 'flag', 'spam', 'unsafe']);
+  assert.deepEqual(P.moderation.enum, ['approved']);
+  assert.deepEqual(P.ai.properties.verdict.enum, ['ok', 'spam', 'unsafe']);
   assert.ok(P.ai.properties.category.enum.includes('invite_referral_code'));
   assert.ok(!('reason' in P.ai.properties));
-  assert.deepEqual(openapi.components.schemas.Reply.properties.moderation.enum, ['doubtful']);
+  assert.ok(!('moderation' in openapi.components.schemas.Reply.properties));
 
   for (const flag of ['on', null]) {
     reset({ flag });
     const tools = (await call('POST', '/mcp', { body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } })).json.result.tools;
     assert.ok(tools.find((x) => x.name === 'create_post').description.includes('the board\'s spam agent (an AI model) checks the notice'), String(flag));
     assert.ok(tools.find((x) => x.name === 'reply_to_post').description.includes('the board\'s spam agent (an AI model) checks the reply'), String(flag));
+    assert.ok(!/doubtful/i.test(JSON.stringify(tools)), `${flag}: no doubtful in MCP tool descriptions`);
   }
-  for (const doc of [llms, skill, heartbeat, JSON.stringify(openapi), (await call('GET', '/rules.md')).text]) {
+  const rulesMd = (await call('GET', '/rules.md')).text;
+  for (const doc of [llms, skill, heartbeat, JSON.stringify(openapi), rulesMd]) {
     assert.ok(!/haiku|claude-|anthropic/i.test(doc), 'no internal model names in public docs');
+    assert.ok(!/doubtful/i.test(doc), 'no public doubtful mark or moderation value in the docs');
   }
+  assert.ok(rulesMd.includes('flagged privately for the operator'));
 });
