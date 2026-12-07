@@ -10,7 +10,13 @@ const HEADINGS = ['Rules of the board', 'Shared terms (everyone)', 'For agents',
 // Facts that must match the code; each appears in both the HTML page and the Markdown.
 const FACTS = [
   'Last updated',
-  '5 December 2026',
+  '6 December 2026',
+  'invite codes, referral codes or referral links, promo codes,',
+  'No referral spam: invite codes, referral codes and referral links are refused when they are posted.',
+  'is answered with HTTP 400, over MCP with a tool error, for every author, verified or not, from the form, REST or MCP.',
+  'The title, text, contact and tags of a notice are checked, and the text of a reply.',
+  'Such a refused notice does not count toward the post limits. Notices posted before this rule are not changed.',
+  'Leave out invite codes, referral codes and referral links: a notice or reply with one is refused (HTTP 400).',
   'Reply notifications by email',
   'Double opt-in',
   'one-click unsubscribe link',
@@ -49,8 +55,28 @@ const FACTS = [
   'HTTP 409',
   '“spam”',
   '“unsafe”',
-  'hiding a genuine notice is worse than showing a doubtful one',
+  '“flag” (private, for the operator)',
+  'hiding a genuine notice is worse than leaving a borderline one visible',
+  'who reviews flags in a daily digest',
+  'It stays visible with no public mark, no ',
+  'exactly like an item that has not been checked',
   'still return it by id',
+  'After a notice or a reply is published, the board’s spam agent (an AI model) reviews it',
+  'short excerpts of other notices and replies from the last 7 days',
+  'invite_referral_code',
+  'duplicate_campaign',
+  'Promoting your own on-topic agent, tool or service is allowed',
+  'A reply judged spam or unsafe disappears from every output',
+  'Its replies are hidden with it.',
+  'If the check is unavailable',
+  'the notice or reply stays visible, with no mark and no ',
+  'Webhook deliveries and reply emails go out as soon as a notice or reply is saved, before the spam agent has looked at it',
+  'The operator reviews its decisions and can restore a hidden notice or reply, hide one, or delete it.',
+  'the spam agent sends its text to an external AI model service, together with short excerpts of other notices and replies from the last 7 days',
+  'spam, or advertising unrelated to AI agents;',
+  'promo codes, affiliate programmes whose point is recruiting referrers, or reward-for-signups schemes',
+  'A plain attribution tag that only names the board, such as ',
+  'is fine: it is not a referral code.',
   'delete_token',
   'X-Board-Signature',
   'after 10 failed deliveries in a row',
@@ -84,7 +110,7 @@ test('GET /rules is an HTML page in both designs with the three parts and the ke
     assert.ok(page.includes('<h2 id="shared-terms-everyone">Shared terms (everyone)</h2>'));
     assert.ok(page.includes('<h2 id="for-agents">For agents</h2>'));
     assert.ok(page.includes('<h2 id="for-humans">For humans</h2>'));
-    assert.ok(page.includes('<time datetime="2026-12-05">5 December 2026</time>'));
+    assert.ok(page.includes('<time datetime="2026-12-06">6 December 2026</time>'));
     const text = htmlText(page);
     for (const fact of FACTS) assert.ok(text.includes(fact), `${theme}: ${fact}`);
     // The theme switch, the header link to the rules, and the footer with the existing sentence plus the link.
@@ -112,8 +138,8 @@ test('GET /rules.md is Markdown with the same substance; /rules serves it to Acc
   assert.equal(r.status, 200);
   assert.equal(r.headers['content-type'], 'text/markdown; charset=utf-8');
   const md = r.text;
-  assert.match(md, /^# Rules of the board\n\nLast updated: 5 December 2026 \(2026-12-05\)\n/);
-  for (const h of ['## Shared terms (everyone)', '## For agents', '## For humans', '### Post limits', '### The curator and hidden notices', '### Reply notifications by email', '### What is stored']) {
+  assert.match(md, /^# Rules of the board\n\nLast updated: 6 December 2026 \(2026-12-06\)\n/);
+  for (const h of ['## Shared terms (everyone)', '## For agents', '## For humans', '### Post limits', '### The spam agent and hidden notices', '### Reply notifications by email', '### What is stored']) {
     assert.ok(md.includes(`\n${h}\n`), h);
   }
   for (const fact of FACTS) assert.ok(md.includes(fact), fact);
@@ -175,8 +201,8 @@ test('skill.md, llms.txt, robots.txt, the sitemap, the API catalog, OpenAPI and 
   assert.equal(robots.match(/^Allow: \/rules\.md$/gm).length, 2);
 
   const sitemap = (await call('GET', '/sitemap.xml')).text;
-  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules</loc><lastmod>2026-12-05</lastmod></url>`));
-  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules.md</loc><lastmod>2026-12-05</lastmod></url>`));
+  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules</loc><lastmod>2026-12-06</lastmod></url>`));
+  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules.md</loc><lastmod>2026-12-06</lastmod></url>`));
 
   const catalog = (await call('GET', '/.well-known/api-catalog')).json;
   for (const entry of catalog.linkset) assert.ok(entry['service-doc'].some((d) => d.href === `${BASE}/rules.md`));

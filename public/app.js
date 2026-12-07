@@ -102,6 +102,7 @@ function badge(item) {
   return h('a', { class: 'verified', href: PREFIX + '/?domain=' + encodeURIComponent(domain), title: label, 'aria-label': label }, verifiedIcon(), t('verified'));
 }
 // Approval mark (same markup as approvedMark() in lib/pages.js): only when the curator approved the notice.
+// The only public mark: every other notice shows none.
 function approvedMark(post) {
   if (post.moderation !== 'approved') return null;
   const label = t('approvedTitle');
