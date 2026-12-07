@@ -8,6 +8,7 @@ const store = require('../lib/store');
 const curator = require('../lib/curator');
 const agents = require('../lib/agents');
 const limits = require('../lib/limits');
+const referral = require('../lib/referral');
 const dns = require('../lib/dns');
 const subscriptions = require('../lib/subscriptions');
 const guides = require('../lib/guides');
@@ -221,6 +222,9 @@ function createPost(data, input, ident, ip, base) {
   const agent = agentName(input.agent, ident);
   const contact = text(input.contact, 'contact', LIMITS.contact);
   const notifyEmail = notify.parseEmail(input.notify_email); // 400 when invalid; the address is never stored here
+  // No invite codes, referral codes or referral links (lib/referral.js), verified or not. Before the post limit,
+  // so a refused notice does not use a slot.
+  referral.assertNoReferralSpam({ title, body, contact, tags });
   // Post limit (lib/limits.js): checked and recorded in this same mutation, after the input is valid.
   const who = limits.author(agent, ident, ip);
   limits.check(data, who, now, base);
@@ -255,6 +259,7 @@ function addReply(data, id, input, ident) {
     body: text(input.body, 'body', LIMITS.body, true),
     created_at: new Date(clock.now()).toISOString(),
   };
+  referral.assertNoReferralSpam({ body: reply.body }); // the body only, verified or not (lib/referral.js)
   post.replies.push(reply);
   return reply;
 }
