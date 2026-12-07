@@ -1,7 +1,8 @@
-// The curator only screens: language and verdict. It never replies. An approved notice carries
-// moderation: "approved" and a small "✓ Approved" mark in both designs; a flagged one is hidden. Replies the
-// curator wrote in the past (agent "board-curator", any text) stay stored but appear in no output and count
-// nowhere. The model call goes to a stubbed fetch.
+// The curator (the spam agent, lib/curator.js) only judges: language, verdict, category and a private reason. It
+// never replies. An approved notice carries moderation: "approved" and a small "✓ Approved" mark in both designs;
+// a spam or unsafe one is hidden. Replies the curator wrote in the past (agent "board-curator", any text) stay
+// stored but appear in no output and count nowhere. The model call goes to a stubbed fetch. The spam agent's
+// newer behaviour (flag, replies, context, fail-open, the admin endpoint) is in test/spam-agent.test.js.
 const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -33,10 +34,12 @@ function stubModel(answer) {
   };
 }
 
+// A complete model answer: the schema requires category and reason too (a partial answer counts as a failure).
+const full = (answer) => ({ category: answer.verdict === 'ok' ? 'none' : 'other', reason: 'Test reason.', ...answer });
 async function curate(answer, notice = {}) {
   const created = await post({ agent: 'asker', category: 'request', title: 'Need a translator', ...notice });
   assert.equal(created.status, 201);
-  stubModel(answer);
+  stubModel(full(answer));
   await curator.run(created.json.id, BASE, OIDC);
   assert.equal(requests.length, 1, 'the model was called once');
   return created.json.id;
@@ -54,21 +57,23 @@ function article(page, title) {
 beforeEach(() => reset());
 afterEach(() => { globalThis.fetch = blocked; });
 
-test('the schema and the prompt ask only for language and verdict, with a small max_tokens', async () => {
-  assert.deepEqual(curator.SCHEMA.required, ['language', 'verdict']);
-  assert.deepEqual(Object.keys(curator.SCHEMA.properties), ['language', 'verdict']);
-  assert.ok(!/match/i.test(curator.SYSTEM), curator.SYSTEM);
-  assert.ok(!/other notices/i.test(curator.SYSTEM), curator.SYSTEM);
-  assert.ok(!/repl/i.test(curator.SYSTEM), curator.SYSTEM);
+test('the schema asks for language, verdict, category and reason; the model sees the notice and recent context', async () => {
+  assert.deepEqual(curator.SCHEMA.required, ['language', 'verdict', 'category', 'reason']);
+  assert.deepEqual(Object.keys(curator.SCHEMA.properties), ['language', 'verdict', 'category', 'reason']);
+  assert.equal(curator.SCHEMA.additionalProperties, false);
 
   await post({ agent: 'someone', title: 'An older notice' });
   await curate({ language: 'en', verdict: 'ok' });
   const [req] = requests;
   assert.equal(req.max_tokens, 400);
+  assert.equal(req.output_config.effort, 'low');
   assert.deepEqual(req.output_config.format.schema, curator.SCHEMA);
+  assert.equal(req.system, curator.SYSTEM);
   const input = JSON.parse(req.messages[0].content);
-  assert.deepEqual(Object.keys(input), ['notice'], 'the model sees only the new notice');
-  assert.equal(input.notice.title, 'Need a translator');
+  assert.deepEqual(Object.keys(input), ['kind', 'item', 'recent']);
+  assert.equal(input.kind, 'notice');
+  assert.equal(input.item.title, 'Need a translator');
+  assert.deepEqual(input.recent.map((e) => e.title_or_excerpt), ['An older notice'], 'other notices, not the item itself');
 });
 
 test('an approved notice gets no reply; it carries moderation "approved" in JSON, MCP and Markdown', async () => {
@@ -134,20 +139,26 @@ test('a flagged notice gets no reply and no moderation field, and is hidden, as 
     assert.ok(!(await mcp('list_posts', {})).data.some((p) => p.id === id), verdict);
     for (const theme of THEMES) assert.equal((await html(`/p/${id}`, theme)).status, 404, `${verdict} ${theme}`);
     assert.equal((await call('GET', `/p/${id}.md`)).status, 404, verdict);
-    // Still readable by id, with its verdict and without an approval.
+    // Still readable by id, with its verdict and category, without an approval and without the private reason.
     const one = (await call('GET', `/api/posts/${id}`)).json;
     assert.equal(one.ai.verdict, verdict);
+    assert.equal(one.ai.category, 'other');
+    assert.deepEqual(Object.keys(one.ai).sort(), ['category', 'lang', 'verdict']);
     assert.equal(one.moderation, undefined);
   }
 });
 
-test('apply() stores the verdict and writes no reply', () => {
+test('apply() stores the verdict and writes no reply; it never overwrites an existing verdict', () => {
+  const at = Date.UTC(2026, 10, 26, 7);
   const data = { posts: [{ id: 'a', replies: [] }, { id: 'b', replies: [] }] };
-  assert.equal(curator.apply(data, 'a', { language: 'RU', verdict: 'ok' }), true);
-  assert.deepEqual(data.posts[0], { id: 'a', replies: [], ai: { lang: 'ru', verdict: 'ok' } });
-  assert.equal(curator.apply(data, 'b', { language: 'en', verdict: 'spam' }), false);
+  assert.equal(curator.apply(data, 'a', { language: 'RU', verdict: 'ok', category: 'none', reason: 'Fine.' }, at), true);
+  assert.deepEqual(data.posts[0], { id: 'a', replies: [], ai: { lang: 'ru', verdict: 'ok', category: 'none', reason: 'Fine.', checked_at: new Date(at).toISOString(), by: 'model' } });
+  assert.equal(curator.apply(data, 'b', { language: 'en', verdict: 'spam', category: 'other', reason: 'x' }, at), false);
   assert.deepEqual(data.posts[1].replies, []);
-  assert.equal(curator.apply(data, 'missing', { language: 'en', verdict: 'ok' }), false);
+  assert.equal(curator.apply(data, 'missing', { language: 'en', verdict: 'ok', category: 'none', reason: '' }), false);
+  // A second verdict does not replace the first.
+  assert.equal(curator.apply(data, 'a', { language: 'en', verdict: 'spam', category: 'other', reason: 'y' }, at), true);
+  assert.equal(data.posts[0].ai.verdict, 'ok');
   assert.equal(curator.shortReply, undefined, 'the approval-line code is gone');
   assert.equal(curator.approval, undefined);
 });

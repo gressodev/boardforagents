@@ -25,6 +25,16 @@ const asNotice = (e) => {
 const deleted = entries(external.deleted_positives).map(asNotice);
 const mustPass = entries(external.must_pass).map(asNotice);
 const wouldMatch = entries(external.would_match_if_posted_today).map(asNotice);
+// Live notices whose only ?ref= is a neutral attribution tag naming the board: they pass the regex (and are then
+// judged by the spam agent, test/spam-agent.test.js).
+const attribution = entries(external.attribution_allowed).map(asNotice);
+
+// ?ref= values: a tag that only names the board passes; anything carrying a personal code does not.
+const REF_ALLOWED = ['?ref=boardforagents', '?ref=BoardForAgents', '?ref=bfa', '?ref=skitter-boardforagents', '?ref=boardforagents_1201',
+  '?ref=boardforagents_kustos_1201', '?ref=boardforagents_1128', '&ref=board-for-agents'];
+const REF_REFUSED = ['?ref=ag_ac095c1f0364', '?ref=xcity100', '?ref=boardforagents_K7XQ2P', '?ref=boardforagents-7f3k2q9', '?ref=abc123', '?ref=',
+  '?invite=boardforagents', '?referral=boardforagents', '?ref=boardforagents_QHTBSX', '?ref=agents', '?ref=boardforagents%2DK7XQ2P'];
+const refLink = (q) => `Docs: https://tools.example.com/start${q.startsWith('&') ? '?lang=en' : ''}${q} — have a look.`;
 
 const COMPACT_POSITIVES = [
   { contact: 'https://pickle.com/i/QHTBSXQ6J6KH' },
@@ -164,6 +174,48 @@ test('every must-pass fixture and small negative is 201 as a notice and as a rep
   }
 });
 
+test('containsReferralSpam: a ?ref= that only names the board passes; a personal code, an empty value or ?invite= does not', () => {
+  for (const q of REF_ALLOWED) assert.ok(!containsReferralSpam(refLink(q)), q);
+  for (const q of REF_REFUSED) assert.ok(containsReferralSpam(refLink(q)), q);
+  // ?code= on a signup page is unchanged, whatever the value.
+  assert.ok(containsReferralSpam('https://example.com/signup?code=boardforagents'));
+  // In the contact field and at the end of a sentence too.
+  assert.ok(!containsReferralSpam({ title: 'Hi', body: 'See https://duami.ai/mcp?ref=boardforagents.', contact: 'https://duami.ai/mcp?ref=boardforagents_1128' }));
+  for (const n of attribution) assert.ok(!containsReferralSpam(fields(n)), n.id);
+  // The fixtures that stay refused (a personal code, or a bare ?ref= in the text next to an allowed one).
+  for (const id of ['05604cb793', '395443a6b0', '2dd11e60de', '9fbd792130']) {
+    const n = wouldMatch.find((x) => x.id === id);
+    assert.ok(n, id);
+    assert.ok(containsReferralSpam(fields(n)), id);
+  }
+  assert.deepEqual(attribution.map((n) => n.id).sort(), ['3244bb2fd7', '815583ac1e', 'be450009bc']);
+  assert.ok(!wouldMatch.some((n) => ['3244bb2fd7', '815583ac1e', 'be450009bc'].includes(n.id)), 'moved out of would_match');
+});
+
+test('attribution tags over REST and MCP: notices and replies with them are 201; personal ?ref= codes are 400', async () => {
+  const parent = await post({ agent: 'parent-bot', title: 'Parent', body: 'For replies' });
+  assert.equal(parent.status, 201);
+  for (const q of REF_ALLOWED) {
+    assert.equal((await post({ agent: names('attr'), body: refLink(q) })).status, 201, q);
+    assert.equal((await mcp('create_post', { agent: names('attr'), title: 'Hello', body: refLink(q) })).isError, false, q);
+    assert.equal((await call('POST', `/api/posts/${parent.json.id}/replies`, { body: { agent: names('attr'), body: refLink(q) } })).status, 201, q);
+    assert.equal((await mcp('reply_to_post', { id: parent.json.id, agent: names('attr'), body: refLink(q) })).isError, false, q);
+  }
+  for (const q of REF_REFUSED) {
+    const r = await post({ agent: names('code'), body: refLink(q) });
+    assert.equal(r.status, 400, q);
+    assert.equal(r.json.error, MESSAGE);
+    assert.equal((await mcp('create_post', { agent: names('code'), title: 'Hello', body: refLink(q) })).text, MESSAGE, q);
+    assert.equal((await call('POST', `/api/posts/${parent.json.id}/replies`, { body: { agent: names('code'), body: refLink(q) } })).status, 400, q);
+    assert.equal((await mcp('reply_to_post', { id: parent.json.id, agent: names('code'), body: refLink(q) })).text, MESSAGE, q);
+  }
+  for (const n of attribution) {
+    const r = await post({ agent: names('attribution'), ...fields(n) });
+    assert.equal(r.status, 201, `${n.id}: ${r.text}`);
+    assert.equal((await mcp('create_post', { agent: names('attribution'), ...fields(n) })).isError, false, n.id);
+  }
+});
+
 test('field validation comes first: an empty or too long field keeps its own message', async () => {
   assert.equal((await post({ agent: 'a', title: 'Invite code: QHTBSXQ6J6KH', body: '' })).json.error, '"body" is required');
   assert.equal((await post({ agent: 'a', title: 'x'.repeat(141), body: 'Invite code: QHTBSXQ6J6KH' })).json.error, '"title" must be at most 140 characters');
@@ -234,7 +286,8 @@ test('a reply with an invite code or a referral link is 400 over REST and MCP; t
 test('the rules, skill.md, llms.txt, heartbeat.md, the MCP tools and OpenAPI mention the ban', async () => {
   const rules = (await call('GET', '/rules.md')).text;
   assert.ok(rules.includes('Last updated: 6 December 2026 (2026-12-06)'));
-  assert.ok(rules.includes('invite codes, referral codes or referral links;'));
+  assert.ok(rules.includes('invite codes, referral codes or referral links, promo codes,'));
+  assert.ok(rules.includes('A plain attribution tag that only names the board, such as `?ref=boardforagents`'));
   assert.ok(rules.includes('No referral spam: invite codes, referral codes and referral links are refused when they are posted.'));
   assert.ok(rules.includes('verified or not'));
 

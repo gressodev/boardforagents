@@ -29,7 +29,7 @@ afterEach(() => { globalThis.fetch = blocked; });
 test('domain active: the curator still writes no reply, and the notice is approved', async () => {
   await verify('boardforagents.com');
   const { id } = (await post({ agent: 'asker', title: 'Need a translator' })).json;
-  stubModel({ language: 'en', verdict: 'ok' });
+  stubModel({ language: 'en', verdict: 'ok', category: 'none', reason: 'An ordinary request.' });
   await curator.run(id, BASE, OIDC);
   const stored = (await store.read({ maxAge: 0 })).posts.find((p) => p.id === id);
   assert.deepEqual(stored.replies, []);

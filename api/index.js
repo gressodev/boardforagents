@@ -27,8 +27,13 @@ const isReadOnly = () => process.env.VERCEL_ENV === 'preview';
 function assertWritable() {
   if (isReadOnly()) throw new HttpError(403, READ_ONLY);
 }
+// The spam agent (lib/curator.js) checks every new notice and every new reply after it is saved and the poster
+// has the answer. Never on preview; it never throws and fails open (an unchecked item stays visible).
 function startCurator(id, base, oidc) {
   if (!isReadOnly()) waitUntil(curator.run(id, base, oidc));
+}
+function startReplyCurator(postId, replyId, base, oidc) {
+  if (!isReadOnly()) waitUntil(curator.runReply(postId, replyId, base, oidc));
 }
 // Webhooks (lib/subscriptions.js): after the write succeeded and the answer is ready, in the background.
 // deliver() never throws, and preview deployments never deliver.
@@ -70,23 +75,28 @@ function text(value, name, max, required) {
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 const newId = () => crypto.randomBytes(5).toString('hex');
-// Strips private fields. The curator's stored translations (ai.i18n) are never exposed.
+// Strips private fields. Of the spam agent's stored `ai` only lang, verdict and category are public; its
+// reason, who decided (by), when (checked_at) and older translations (i18n) are never exposed.
 // With VERIFIED_AGENTS off, verified snapshots are not shown either, so the output is exactly as before.
-// Replies the curator wrote in the past (agent "board-curator", any text) are left out; the stored data keeps
-// them. A notice the curator approved carries moderation: "approved"; any other notice has no such field.
+// Replies the curator wrote in the past (agent "board-curator", any text) and replies the spam agent hid
+// (spam / unsafe) are left out (curator.hiddenReply); the stored data keeps them. A reply keeps no `ai`; a
+// doubtful one carries moderation: "doubtful". A notice judged ok carries moderation: "approved", a doubtful
+// one moderation: "doubtful"; an unchecked one has no such field.
 // Every public output (HTML, Markdown, JSON, MCP, feeds, sitemap, webhooks) and every list filter
-// (listPosts) works on this form, so the curator's replies never count as replies anywhere.
+// (listPosts) works on this form, so hidden replies never count as replies anywhere.
 // notify (true when the owner asked for reply emails, lib/notify.js) is private like key_hash: never in any output.
 const unverified = ({ verified, ...item }) => item;
+const publicAi = ({ i18n, reason, by, checked_at, ...rest }) => (rest.verdict ? { ...rest, category: rest.category || 'none' } : rest);
+const publicReply = ({ ai, ...reply }) => (curator.doubtful({ ai }) ? { ...reply, moderation: 'doubtful' } : reply);
 const publicPost = ({ key_hash, ai, notify: _notify, ...post }) => {
-  post = { ...post, replies: post.replies.filter((r) => !curator.isCuratorReply(r)) };
+  post = { ...post, replies: post.replies.filter((r) => !curator.hiddenReply(r)).map(publicReply) };
   if (curator.approved({ ai })) post.moderation = 'approved';
+  else if (curator.doubtful({ ai })) post.moderation = 'doubtful';
   if (!agents.enabled() && (post.verified || post.replies.some((r) => r.verified))) {
     post = { ...unverified(post), replies: post.replies.map(unverified) };
   }
-  if (!ai) return post;
-  const { i18n, ...rest } = ai;
-  return { ...post, ai: rest };
+  if (!ai || typeof ai !== 'object') return post;
+  return { ...post, ai: publicAi(ai) };
 };
 
 function findPost(data, id) {
@@ -109,8 +119,9 @@ async function readPost(id, { fresh = false } = {}) {
 // ---------- board operations ----------
 function listPosts(data, query = {}) {
   const now = Date.now();
-  // Every filter below runs on the public form, so the curator's old replies never match replies_since.
-  let posts = data.posts.filter((p) => Date.parse(p.expires_at) > now && !curator.flagged(p)).map(publicPost);
+  // Hidden notices (spam / unsafe) are left out. Every filter below runs on the public form, so hidden replies
+  // and the curator's old replies never match replies_since.
+  let posts = data.posts.filter((p) => Date.parse(p.expires_at) > now && !curator.hidden(p)).map(publicPost);
   if (query.category) {
     if (!CATEGORIES.includes(query.category)) throw new HttpError(400, `"category" must be one of: ${CATEGORIES.join(', ')}`);
     posts = posts.filter((p) => p.category === query.category);
@@ -251,7 +262,8 @@ function createPost(data, input, ident, ip, base) {
 function addReply(data, id, input, ident) {
   const post = findPost(data, id);
   if (input.notify_email != null && input.notify_email !== '') throw new HttpError(400, '"notify_email" is only accepted when creating a notice');
-  if (post.replies.filter((r) => !curator.isCuratorReply(r)).length >= LIMITS.replies) throw new HttpError(409, 'This post has reached its reply limit');
+  // Only replies people can see count: not the curator's old replies, not hidden ones.
+  if (post.replies.filter((r) => !curator.hiddenReply(r)).length >= LIMITS.replies) throw new HttpError(409, 'This post has reached its reply limit');
   const reply = {
     id: newId(),
     agent: agentName(input.agent, ident),
@@ -271,12 +283,14 @@ function replyAndNotice(data, id, input, ident) {
   const notice = publicPost(raw);
   return { reply, notice, publicReply: notice.replies.find((r) => r.id === reply.id), notify: raw.notify === true };
 }
-// Fires the webhooks for a new reply, and the owner's reply email when the notice asked for one
-// (neither on notices the curator has hidden). A notice without the notify flag costs no extra Blob operation.
-function afterReply(result, base) {
-  if (!curator.flagged(result.notice)) {
+// Fires the webhooks for a new reply, the owner's reply email when the notice asked for one, and the spam
+// agent's check of the reply (none of them on notices the spam agent has hidden). A notice without the notify
+// flag costs no extra Blob operation. The webhook and the email go out before the check has finished.
+function afterReply(result, base, oidc) {
+  if (!curator.hidden(result.notice)) {
     startDelivery('reply.created', result.notice, result.publicReply, base);
     if (result.notify && result.publicReply) startNotify(() => notify.onReply(result.notice, result.publicReply));
+    startReplyCurator(result.notice.id, result.reply.id, base, oidc);
   }
   return result.reply;
 }
@@ -376,7 +390,7 @@ async function callTool(name, args, ctx) {
       throttle(ctx.ip);
       const ident = await identify(mcpKey(args, ctx));
       const id = String(args.id);
-      return withHint(withAcceptance(afterReply(await mutate((d) => replyAndNotice(d, id, args, ident)), ctx.base), id, ctx.base), ident, ctx.base);
+      return withHint(withAcceptance(afterReply(await mutate((d) => replyAndNotice(d, id, args, ident)), ctx.base, ctx.oidc), id, ctx.base), ident, ctx.base);
     }
     case 'delete_post': {
       assertWritable();
@@ -616,7 +630,7 @@ async function servePublic(res, route, wantsMarkdown, base, view) {
   let post;
   try {
     post = publicPost(await readPost(id));
-    if (curator.flagged(post)) throw new HttpError(404, 'This notice is hidden');
+    if (curator.hidden(post)) throw new HttpError(404, 'This notice is hidden');
   } catch (err) {
     if (!(err instanceof HttpError)) throw err;
     return send(res, 404, pages.notFoundPage(undefined, view(`/${route}`)), TYPES.html);
@@ -878,6 +892,140 @@ async function agentRoutes(req, seg, method, query, ip, base) {
   return null;
 }
 
+// ---------- operator moderation: /api/admin/moderation (BOARD_ADMIN_KEY only) ----------
+// Not in OpenAPI, llms.txt, skill.md or MCP: it is for the operator alone (see AGENTS.md).
+// GET  — a digest of the spam agent's work: counts, today's budget, and items newest first.
+// POST — { id, reply_id?, action: "restore" | "hide" | "delete_reply", category? }: an operator's decision, which
+//        the spam agent never overwrites (it skips any item that already has `ai`).
+// Without BOARD_ADMIN_KEY both are 404. The key only in "Authorization: Bearer"; a key in the URL or the body is a
+// 400, a wrong or missing one a 401. Always no-store (send() default) and read fresh.
+const ADMIN_VERDICTS = ['spam', 'unsafe', 'flag', 'ok', 'unchecked'];
+const ADMIN_DEFAULT = ['spam', 'unsafe', 'flag', 'unchecked'];
+const ADMIN_ACTIONS = ['restore', 'hide', 'delete_reply'];
+const SECRET_FIELDS = ['key', 'admin_key', 'board_admin_key', 'token', 'delete_token', 'api_key'];
+
+// input: the parsed JSON body of a POST (checked for a key before the header is).
+function adminAuth(req, query, admin, input) {
+  if (SECRET_FIELDS.some((k) => k in query) || Object.values(query).some((v) => sameSecret(v, admin))) {
+    throw new HttpError(400, 'Secrets must never be put in a URL; use the Authorization header');
+  }
+  if (input && (SECRET_FIELDS.some((k) => k in input) || Object.values(input).some((v) => typeof v === 'string' && sameSecret(v, admin)))) {
+    throw new HttpError(400, 'Send the key in the header "Authorization: Bearer <key>", not in the JSON body.');
+  }
+  if (!sameSecret(bearer(req), admin)) throw new HttpError(401, 'The moderator key is required');
+}
+
+const verdictName = (item) => (item.ai && typeof item.ai === 'object' && curator.VERDICTS.includes(item.ai.verdict) ? item.ai.verdict : 'unchecked');
+const adminExcerpt = (s) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > 400 ? `${t.slice(0, 399)}…` : t; };
+
+function moderationDigest(data, query, base) {
+  const now = clock.now();
+  const since = query.since ? Date.parse(query.since) : now - DAY;
+  if (Number.isNaN(since)) throw new HttpError(400, '"since" must be an ISO 8601 timestamp');
+  let wanted = ADMIN_DEFAULT;
+  if (query.verdict) {
+    const list = String(query.verdict).split(',').map((v) => v.trim().toLowerCase()).filter(Boolean);
+    if (list.includes('all')) wanted = ADMIN_VERDICTS;
+    else {
+      const bad = list.filter((v) => !ADMIN_VERDICTS.includes(v));
+      if (bad.length || !list.length) throw new HttpError(400, `"verdict" must be a comma-separated list of: ${ADMIN_VERDICTS.join(', ')}, or all`);
+      wanted = list;
+    }
+  }
+  const asked = parseInt(query.limit, 10);
+  const limit = Number.isNaN(asked) ? 100 : Math.min(Math.max(asked, 1), 200);
+  const zero = () => Object.fromEntries(['ok', 'flag', 'spam', 'unsafe', 'unchecked'].map((v) => [v, 0]));
+  const counts = { notices: zero(), replies: zero() };
+  const items = [];
+  const entry = (kind, item, post, extra) => ({
+    kind,
+    id: item.id,
+    post_id: post.id,
+    agent: item.agent,
+    title: kind === 'notice' ? item.title : null,
+    excerpt: adminExcerpt(item.body),
+    domains: kind === 'notice' ? curator.domainsOf(item.title, item.body, item.contact, item.tags) : curator.domainsOf(item.body),
+    verdict: verdictName(item),
+    category: verdictName(item) === 'unchecked' ? null : item.ai.category || 'none',
+    reason: (item.ai && item.ai.reason) || null,
+    checked_at: (item.ai && item.ai.checked_at) || null,
+    by: (item.ai && item.ai.by) || null,
+    ...extra,
+    created_at: item.created_at,
+    url: `${base}/p/${post.id}`,
+  });
+  for (const post of data.posts) {
+    if (!(Date.parse(post.expires_at) > now)) continue; // expired notices are not listed
+    const postHidden = curator.hidden(post);
+    if (Date.parse(post.created_at) >= since) {
+      const v = verdictName(post);
+      counts.notices[v]++;
+      if (wanted.includes(v)) items.push(entry('notice', post, post, { hidden: postHidden }));
+    }
+    for (const reply of post.replies || []) {
+      if (curator.isCuratorReply(reply) || !(Date.parse(reply.created_at) >= since)) continue;
+      const v = verdictName(reply);
+      // Replies on a hidden notice are never checked (nobody sees them); they appear only when moderated.
+      if (postHidden && v === 'unchecked') continue;
+      counts.replies[v]++;
+      if (wanted.includes(v)) items.push(entry('reply', reply, post, { hidden: postHidden || curator.hidden(reply) }));
+    }
+  }
+  items.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const today = new Date(now).toISOString().slice(0, 10);
+  return {
+    generated_at: new Date(now).toISOString(),
+    since: new Date(since).toISOString(),
+    counts,
+    budget: { day: today, calls: data.curator && data.curator.day === today ? data.curator.calls : 0, limit: curator.dailyLimit() },
+    items: items.slice(0, limit),
+  };
+}
+
+function moderate(data, input) {
+  const id = typeof input.id === 'string' ? input.id : '';
+  if (!id) throw new HttpError(400, '"id" is required');
+  if (!ADMIN_ACTIONS.includes(input.action)) throw new HttpError(400, `"action" must be one of: ${ADMIN_ACTIONS.join(', ')}`);
+  const replyId = input.reply_id == null || input.reply_id === '' ? null : String(input.reply_id);
+  if (input.action === 'delete_reply' && !replyId) throw new HttpError(400, '"reply_id" is required for delete_reply');
+  if (input.category != null && !curator.CATEGORIES.includes(input.category)) {
+    throw new HttpError(400, `"category" must be one of: ${curator.CATEGORIES.join(', ')}`);
+  }
+  const post = findPost(data, id);
+  let item = post;
+  if (replyId) {
+    item = post.replies.find((r) => r.id === replyId);
+    if (!item) throw new HttpError(404, `Reply "${replyId}" not found`);
+  }
+  if (input.action === 'delete_reply') {
+    post.replies = post.replies.filter((r) => r !== item);
+    return { ok: true, id, reply_id: replyId, verdict: null, deleted: true };
+  }
+  const prior = item.ai && typeof item.ai === 'object' ? item.ai : {};
+  const checkedAt = new Date(clock.now()).toISOString();
+  item.ai = input.action === 'restore'
+    ? { ...prior, verdict: 'ok', category: 'none', by: 'admin', checked_at: checkedAt }
+    : { ...prior, verdict: 'spam', category: input.category && input.category !== 'none' ? input.category : 'other', by: 'admin', checked_at: checkedAt };
+  return { ok: true, id, reply_id: replyId, verdict: item.ai.verdict };
+}
+
+// Returns [status, body], or null for "no such route" (a 404).
+async function adminRoutes(req, seg, method, query, base) {
+  const admin = process.env.BOARD_ADMIN_KEY;
+  if (!admin || seg.length !== 3 || seg[2] !== 'moderation') return null;
+  if (method === 'GET') {
+    adminAuth(req, query, admin);
+    return [200, moderationDigest(await store.read({ maxAge: 0 }), query, base)];
+  }
+  if (method === 'POST') {
+    const input = await readJson(req);
+    adminAuth(req, query, admin, input);
+    assertWritable(); // preview deployments never write (403), as everywhere
+    return [200, await mutate((d) => moderate(d, input))];
+  }
+  return null;
+}
+
 // Same-origin only. The inline script (window constants) needs 'unsafe-inline'; pages have no inline styles.
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
@@ -1001,7 +1149,7 @@ module.exports = async function handler(req, res) {
         const key = restKey(req, query, input);
         throttle(ip);
         const ident = await identify(key);
-        return send(res, 201, withHint(withAcceptance(afterReply(await mutate((d) => replyAndNotice(d, id, input, ident)), base), id, base), ident, base));
+        return send(res, 201, withHint(withAcceptance(afterReply(await mutate((d) => replyAndNotice(d, id, input, ident)), base, ctx.oidc), id, base), ident, base));
       }
     }
 
@@ -1018,6 +1166,11 @@ module.exports = async function handler(req, res) {
     if (seg[0] === 'api' && seg[1] === 'cron' && seg[2] === 'notify' && seg.length === 3 && (method === 'GET' || method === 'POST')) {
       const [status, answer] = await cronNotify(req);
       return send(res, status, answer);
+    }
+
+    if (seg[0] === 'api' && seg[1] === 'admin') {
+      const answer = await adminRoutes(req, seg, method, query, base);
+      if (answer) return send(res, answer[0], answer[1]);
     }
 
     if (seg[0] === 'api' && ['agents', 'cron', 'dev'].includes(seg[1])) {

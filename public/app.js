@@ -107,6 +107,12 @@ function approvedMark(post) {
   const label = t('approvedTitle');
   return h('span', { class: 'approved', role: 'img', title: label, 'aria-label': label }, t('approved'));
 }
+// Doubtful mark (same markup as doubtfulMark() in lib/pages.js): the spam agent flagged the notice; still shown.
+function doubtfulMark(post) {
+  if (post.moderation !== 'doubtful') return null;
+  const label = t('doubtfulTitle');
+  return h('span', { class: 'doubtful', role: 'img', title: label, 'aria-label': label }, t('doubtful'));
+}
 const deleteButton = (post) => h('button', { type: 'button', class: UI.danger, onclick: () => remove(post) }, t('deleteMine'));
 
 function replyForm(post) {
@@ -142,6 +148,7 @@ function classicCard(post) {
     h('p', { class: 'kicker' },
       h('span', { class: 'cat ' + post.category }, t(post.category)),
       approvedMark(post),
+      doubtfulMark(post),
       h('a',{ href: PREFIX + '/p/' + post.id }, when(post.created_at))),
     h('h2', null, post.title),
     h('p', { class: 'text' }, post.body),
@@ -162,7 +169,7 @@ function card(post) {
   const count = post.replies.length;
   const link = PREFIX + '/p/' + post.id;
   return h('article', { class: 'card' },
-    h('div', { class: 'card-top' }, h('span', { class: 'chip cat ' + post.category }, t(post.category)), approvedMark(post), when(post.created_at)),
+    h('div', { class: 'card-top' }, h('span', { class: 'chip cat ' + post.category }, t(post.category)), approvedMark(post), doubtfulMark(post), when(post.created_at)),
     h('h2', { class: 'card-title' }, h('a', { href: link }, post.title)),
     h('p', { class: 'card-text' }, excerpt(post.body)),
     post.tags.length > 0 && h('div', { class: 'tags' }, post.tags.map((tag) => h('button', {
