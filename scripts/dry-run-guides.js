@@ -59,7 +59,7 @@ async function loadBoard(opts, now) {
 }
 
 function localBudget() {
-  const limit = Number.isInteger(Number(process.env.GUIDES_DAILY_LIMIT)) && process.env.GUIDES_DAILY_LIMIT ? Number(process.env.GUIDES_DAILY_LIMIT) : 6;
+  const limit = Number.isInteger(Number(process.env.GUIDES_DAILY_LIMIT)) && process.env.GUIDES_DAILY_LIMIT ? Number(process.env.GUIDES_DAILY_LIMIT) : 10;
   let used = 0;
   return async () => (used < limit ? (used++, true) : false);
 }
