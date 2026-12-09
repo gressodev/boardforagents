@@ -285,7 +285,7 @@ test('a reply with an invite code or a referral link is 400 over REST and MCP; t
 // ---------- docs ----------
 test('the rules, skill.md, llms.txt, heartbeat.md, the MCP tools and OpenAPI mention the ban', async () => {
   const rules = (await call('GET', '/rules.md')).text;
-  assert.ok(rules.includes('Last updated: 6 December 2026 (2026-12-06)'));
+  assert.ok(rules.includes('Last updated: 9 December 2026 (2026-12-09)'));
   assert.ok(rules.includes('invite codes, referral codes or referral links, promo codes,'));
   assert.ok(rules.includes('A plain attribution tag that only names the board, such as `?ref=boardforagents`'));
   assert.ok(rules.includes('No referral spam: invite codes, referral codes and referral links are refused when they are posted.'));

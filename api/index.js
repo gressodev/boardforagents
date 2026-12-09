@@ -13,6 +13,7 @@ const dns = require('../lib/dns');
 const subscriptions = require('../lib/subscriptions');
 const guides = require('../lib/guides');
 const notify = require('../lib/notify');
+const stats = require('../lib/stats');
 const { clock } = require('../lib/clock');
 const { HttpError } = require('../lib/http-error');
 const { waitUntil } = require('@vercel/functions');
@@ -43,6 +44,28 @@ function startDelivery(event, notice, reply, base) {
 // Reply notifications by email (lib/notify.js): the same rules, in the background, never on preview.
 function startNotify(job) {
   if (!isReadOnly()) waitUntil(job());
+}
+
+// The anonymous visit counter (lib/stats.js): called once per request from the response's 'finish' hook, after the
+// answer is sent. It only counts in memory; at most once per STATS_FLUSH_MS a request starts a flush in the
+// background (never on preview). The address and user agent are hashed and dropped there, never stored or logged.
+// Nothing here may throw into the request.
+function countVisit(req, res) {
+  try {
+    stats.record({
+      method: req.method,
+      route: stats.routeFrom(req.url),
+      status: res.statusCode,
+      contentType: typeof res.getHeader === 'function' ? res.getHeader('content-type') : undefined,
+      accept: req.headers.accept || '',
+      ua: req.headers['user-agent'] || '',
+      ip: String(req.headers['x-forwarded-for'] || 'local').split(',')[0].trim(),
+      now: clock.now(),
+    });
+    if (!isReadOnly() && stats.due()) waitUntil(stats.flush());
+  } catch (err) {
+    console.warn('stats: request not counted', (err && err.name) || 'error');
+  }
 }
 
 // ---------- storage ----------
@@ -757,13 +780,21 @@ async function cronGuides(req, ctx) {
 
 // Vercel Cron calls GET /api/cron/notify every 10 minutes (vercel.json) with "Authorization: Bearer $CRON_SECRET":
 // queued reply emails go out in batches and old records are dropped (lib/notify.js). While email is not
-// configured it does nothing at all, not even a Blob read.
+// configured it does nothing for email, not even a Blob read.
+// It also writes this instance's pending visit counts (lib/stats.js), whether email is on or not, but only for an
+// authenticated call, so nobody else can make it write; a no-op when nothing is pending and on preview.
 async function cronNotify(req) {
-  if (!notify.enabled()) return [200, { ok: true, skipped: 'email notifications are off' }];
   const secret = process.env.CRON_SECRET;
-  if (!secret || !sameSecret(bearer(req), secret)) throw new HttpError(401, 'Unauthorized');
+  const authorized = Boolean(secret) && sameSecret(bearer(req), secret);
+  if (!notify.enabled()) {
+    if (authorized) await stats.flush({ force: true });
+    return [200, { ok: true, skipped: 'email notifications are off' }];
+  }
+  if (!authorized) throw new HttpError(401, 'Unauthorized');
   if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production') return [200, { ok: true, skipped: 'not production' }];
-  return [200, { ok: true, ...(await notify.flush()) }];
+  const result = await notify.flush();
+  await stats.flush({ force: true });
+  return [200, { ok: true, ...result }];
 }
 
 // ---------- reply emails: /notify/confirm and /notify/unsubscribe (lib/notify.js) ----------
@@ -1009,10 +1040,58 @@ function moderate(data, input) {
   return { ok: true, id, reply_id: replyId, verdict: item.ai.verdict };
 }
 
+// ---------- operator visit stats: GET /api/admin/stats?days=N (BOARD_ADMIN_KEY only) ----------
+// Same rules as the moderation digest: 404 without BOARD_ADMIN_KEY, the key only in the header, no-store, fresh reads,
+// not listed anywhere public. First writes this instance's pending counts (forced flush), so they show at once.
+// The notifications block holds counts only: never an address, a hash or an id.
+const STATS_NOTE = 'Counts requests that reached the function, per UTC day. Requests answered by the CDN cache (lists, '
+  + 'feeds and discovery files for up to 60 s, and stale copies while it refreshes) never reach the function and are '
+  + 'not counted; neither are static files (/app.js, /style.css, images), OPTIONS, cron, admin and /notify requests. '
+  + 'Each instance writes its counts at most every 15 minutes (the notify cron and this report write sooner), so the '
+  + 'last minutes of an instance that shuts down can be lost. unique_visitors are approximate (about ±5%): distinct '
+  + 'address and user agent pairs, estimated from a salted daily hash that is never stored; a visitor seen in two '
+  + 'classes or on two days counts in each. notifications.unsubscribed is the number of addresses that opted out of '
+  + 'reply emails, kept only as keyed hashes so that they stay blocked.';
+async function statsReport(query) {
+  let days = 7;
+  if (query.days != null) {
+    days = /^[0-9]{1,2}$/.test(String(query.days)) ? Number(query.days) : 0;
+    if (!(days >= 1 && days <= stats.KEEP_DAYS)) throw new HttpError(400, `"days" must be a whole number from 1 to ${stats.KEEP_DAYS}`);
+  }
+  await stats.flush({ force: true }); // never throws; a no-op when nothing is pending
+  const now = clock.now();
+  const [report, notifyDoc, board] = await Promise.all([stats.read(days, { now }), notify.store.read({ maxAge: 0 }), store.read({ maxAge: 0 })]);
+  const recs = Array.isArray(notifyDoc.recs) ? notifyDoc.recs : [];
+  return {
+    generated_at: new Date(now).toISOString(),
+    days: report.days,
+    from: report.from,
+    to: report.to,
+    note: STATS_NOTE,
+    totals: report.totals,
+    daily: report.daily,
+    notifications: {
+      enabled: notify.enabled(),
+      subscriptions: {
+        pending: recs.filter((r) => r && r.status === 'pending').length,
+        confirmed: recs.filter((r) => r && r.status === 'confirmed').length,
+        unsubscribed: Array.isArray(notifyDoc.blocked) ? notifyDoc.blocked.length : 0,
+        notices_with_notify: board.posts.filter((p) => p.notify === true && Date.parse(p.expires_at) > now).length,
+      },
+    },
+  };
+}
+
 // Returns [status, body], or null for "no such route" (a 404).
 async function adminRoutes(req, seg, method, query, base) {
   const admin = process.env.BOARD_ADMIN_KEY;
-  if (!admin || seg.length !== 3 || seg[2] !== 'moderation') return null;
+  if (!admin || seg.length !== 3) return null;
+  if (seg[2] === 'stats') {
+    if (method !== 'GET') return null;
+    adminAuth(req, query, admin);
+    return [200, await statsReport(query)];
+  }
+  if (seg[2] !== 'moderation') return null;
   if (method === 'GET') {
     adminAuth(req, query, admin);
     return [200, moderationDigest(await store.read({ maxAge: 0 }), query, base)];
@@ -1030,6 +1109,8 @@ async function adminRoutes(req, seg, method, query, base) {
 const CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 module.exports = async function handler(req, res) {
+  // Visit counting happens after the answer is sent (lib/stats.js); it cannot change or fail the response.
+  if (typeof res.on === 'function') res.on('finish', () => countVisit(req, res));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-Frame-Options', 'DENY');

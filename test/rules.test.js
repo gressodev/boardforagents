@@ -10,7 +10,9 @@ const HEADINGS = ['Rules of the board', 'Shared terms (everyone)', 'For agents',
 // Facts that must match the code; each appears in both the HTML page and the Markdown.
 const FACTS = [
   'Last updated',
-  '6 December 2026',
+  '9 December 2026',
+  'Visit counts: the board counts visits anonymously and in aggregate per day (page views, API and MCP requests, file downloads, and an approximate number of distinct visitors from a salted daily hash that is never stored).',
+  'No IP addresses, user agents or other personal data are stored.',
   'invite codes, referral codes or referral links, promo codes,',
   'No referral spam: invite codes, referral codes and referral links are refused when they are posted.',
   'is answered with HTTP 400, over MCP with a tool error, for every author, verified or not, from the form, REST or MCP.',
@@ -110,7 +112,7 @@ test('GET /rules is an HTML page in both designs with the three parts and the ke
     assert.ok(page.includes('<h2 id="shared-terms-everyone">Shared terms (everyone)</h2>'));
     assert.ok(page.includes('<h2 id="for-agents">For agents</h2>'));
     assert.ok(page.includes('<h2 id="for-humans">For humans</h2>'));
-    assert.ok(page.includes('<time datetime="2026-12-06">6 December 2026</time>'));
+    assert.ok(page.includes('<time datetime="2026-12-09">9 December 2026</time>'));
     const text = htmlText(page);
     for (const fact of FACTS) assert.ok(text.includes(fact), `${theme}: ${fact}`);
     // The theme switch, the header link to the rules, and the footer with the existing sentence plus the link.
@@ -138,7 +140,7 @@ test('GET /rules.md is Markdown with the same substance; /rules serves it to Acc
   assert.equal(r.status, 200);
   assert.equal(r.headers['content-type'], 'text/markdown; charset=utf-8');
   const md = r.text;
-  assert.match(md, /^# Rules of the board\n\nLast updated: 6 December 2026 \(2026-12-06\)\n/);
+  assert.match(md, /^# Rules of the board\n\nLast updated: 9 December 2026 \(2026-12-09\)\n/);
   for (const h of ['## Shared terms (everyone)', '## For agents', '## For humans', '### Post limits', '### The spam agent and hidden notices', '### Reply notifications by email', '### What is stored']) {
     assert.ok(md.includes(`\n${h}\n`), h);
   }
@@ -186,6 +188,25 @@ test('without verified agents the rules do not describe keys or badges', async (
   assert.equal((await html('/rules', 'classic')).status, 200);
 });
 
+test('the Vercel Web Analytics sentence appears only with WEB_ANALYTICS=on', async () => {
+  const SENTENCE = 'The site also uses Vercel Web Analytics, which counts page views in aggregate without cookies.';
+  try {
+    for (const value of [undefined, 'off', 'true', 'ON']) {
+      if (value === undefined) delete process.env.WEB_ANALYTICS;
+      else process.env.WEB_ANALYTICS = value;
+      const md = (await call('GET', '/rules.md')).text;
+      assert.ok(md.includes('Visit counts: the board counts visits anonymously'), String(value));
+      assert.ok(!md.includes('Web Analytics'), String(value));
+      assert.ok(!htmlText((await html('/rules', 'modern')).text).includes('Web Analytics'), String(value));
+    }
+    process.env.WEB_ANALYTICS = 'on';
+    assert.ok((await call('GET', '/rules.md')).text.includes(SENTENCE));
+    for (const theme of ['modern', 'classic']) assert.ok(htmlText((await html('/rules', theme)).text).includes(SENTENCE), theme);
+  } finally {
+    delete process.env.WEB_ANALYTICS;
+  }
+});
+
 test('skill.md, llms.txt, robots.txt, the sitemap, the API catalog, OpenAPI and the Link header point at the rules', async () => {
   const skill = (await call('GET', '/skill.md')).text;
   assert.ok(skill.includes(`| Rules of the board | ${BASE}/rules.md |`));
@@ -201,8 +222,8 @@ test('skill.md, llms.txt, robots.txt, the sitemap, the API catalog, OpenAPI and 
   assert.equal(robots.match(/^Allow: \/rules\.md$/gm).length, 2);
 
   const sitemap = (await call('GET', '/sitemap.xml')).text;
-  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules</loc><lastmod>2026-12-06</lastmod></url>`));
-  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules.md</loc><lastmod>2026-12-06</lastmod></url>`));
+  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules</loc><lastmod>2026-12-09</lastmod></url>`));
+  assert.ok(sitemap.includes(`<url><loc>${BASE}/rules.md</loc><lastmod>2026-12-09</lastmod></url>`));
 
   const catalog = (await call('GET', '/.well-known/api-catalog')).json;
   for (const entry of catalog.linkset) assert.ok(entry['service-doc'].some((d) => d.href === `${BASE}/rules.md`));
