@@ -396,7 +396,7 @@ test('with GUIDES_AUTOPUBLISH=on the cron publishes one article a day (New York 
   assert.ok(model.calls.at(-2).input.earlier_guides.some((g) => g.slug === article.slug));
 });
 
-test('a draft the reviewer refuses twice is not published; the issues are logged privately and the day is over', async () => {
+test('a draft the reviewer refuses twice is not published; the issues are logged privately; the day has 2 attempts', async () => {
   setNow(MONDAY);
   on('GUIDES_AUTOPUBLISH');
   const model = fakeModel({ review: () => ({ publish: false, issues: ['States a number of users that is not in the input.'] }) });
@@ -407,14 +407,25 @@ test('a draft the reviewer refuses twice is not published; the issues are logged
   assert.deepEqual(r.json.guide.issues, ['States a number of users that is not in the input.']);
   assert.deepEqual(model.calls.map((c) => c.kind), ['article', 'review', 'article', 'review']);
   assert.deepEqual(model.calls[2].input.reviewer_notes, ['States a number of users that is not in the input.']);
-  const data = await guides.store.read();
+  let data = await guides.store.read();
   assert.equal(data.articles.length, 0);
+  assert.deepEqual(data.attempts.article, { date: '2026-11-30', count: 1 });
   assert.equal(data.log[0].outcome, 'rejected');
   assert.ok(!JSON.stringify(data.log).includes('## Why this matters'), 'no rejected body is kept');
   assert.equal((await html('/guides')).text.includes('No guides yet.'), true);
-  const again = await runCron();
-  assert.equal(again.json.guide.skipped, 'already attempted today');
-  assert.equal(model.calls.length, 4);
+  // The 17:00 UTC run is the second attempt of the day; it fails the same way.
+  setNow(MONDAY + 3 * HOUR);
+  const second = await runCron();
+  assert.equal(second.json.guide.rejected, true);
+  assert.equal(model.calls.length, 8);
+  data = await guides.store.read();
+  assert.deepEqual(data.attempts.article, { date: '2026-11-30', count: 2 });
+  assert.deepEqual(data.budget, { day: '2026-11-30', calls: 8 });
+  // A third run the same New York day spends nothing.
+  const third = await runCron();
+  assert.equal(third.json.guide.skipped, 'already attempted today (2 of 2)');
+  assert.equal(model.calls.length, 8);
+  assert.equal((await guides.store.read()).articles.length, 0);
 });
 
 test('the deterministic gate refuses off-site links, contacts and invented notice ids before the reviewer runs; one retry may fix it', async () => {
@@ -540,21 +551,35 @@ test('Monday with AGENT_NOTICES=on: Agent Board posts one notice through createP
   // It shows like any verified notice.
   assert.ok((await html(`/p/${notice.id}`)).text.includes('class="verified" href="/?domain=boardforagents.com"'));
 
-  // A second run the same day is no longer stopped by the post limit: a verified domain has no 24-hour cap, and
-  // there is no operator-only cap either. The job has no once-a-day guard for notices, so it posts again (the next
-  // question in the rotation), with one more model call from the daily budget.
+  // A second run the same New York day (the 17:00 UTC cron) posts nothing and calls no model: a verified domain has
+  // no 24-hour cap, so the job keeps its own once-a-day guard for notices.
   const calls = model.calls.length;
+  setNow(MONDAY + 3 * HOUR);
   const again = await runCron();
   assert.equal(again.status, 200);
-  assert.ok(again.json.notice.posted, JSON.stringify(again.json));
-  assert.equal(again.json.notice.skipped, undefined);
-  assert.notEqual(again.json.notice.posted, r.json.notice.posted);
-  assert.equal(model.calls.length, calls + 1);
-  assert.equal((await agentBoardPosts()).length, 2);
+  assert.deepEqual(again.json.notice, { skipped: 'already posted today', date: '2026-11-30' });
+  assert.equal(model.calls.length, calls);
+  assert.equal((await agentBoardPosts()).length, 1);
   const log = (await store.read()).post_log.filter((e) => e.domain === 'boardforagents.com');
-  assert.deepEqual(log.map((e) => e.id).sort(), [r.json.notice.posted, again.json.notice.posted].sort());
-  const topics = (await guides.store.read()).notices.map((n) => n.topic);
-  assert.equal(new Set(topics).size, 2, 'the rotation picks another question');
+  assert.deepEqual(log.map((e) => e.id), [r.json.notice.posted]);
+  assert.equal((await guides.store.read()).notices.length, 1);
+});
+
+test('a notice run that posted nothing leaves the day open: the second cron run may post', async () => {
+  setNow(MONDAY);
+  await verify('boardforagents.com');
+  on('AGENT_NOTICES');
+  const model = fakeModel({ notice: (input, n) => (n === 1 ? { title: 'Too short', body: 'x', tags: [] } : require('../scripts/guides-fixture').fakeNotice(input)) });
+  guides.useModel(model);
+  const first = await runCron();
+  assert.equal(first.json.notice.rejected, true);
+  setNow(MONDAY + 3 * HOUR);
+  const second = await runCron();
+  assert.ok(second.json.notice.posted, JSON.stringify(second.json));
+  setNow(MONDAY + 4 * HOUR);
+  assert.equal((await runCron()).json.notice.skipped, 'already posted today');
+  assert.equal((await agentBoardPosts()).length, 1);
+  assert.deepEqual(model.calls.map((c) => c.kind), ['notice', 'notice']);
 });
 
 test('the operator\'s domain at its 30-day cap: the notice is skipped before any model call', async () => {

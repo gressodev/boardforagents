@@ -13,6 +13,7 @@
   "crons": [
     { "path": "/api/cron/recheck", "schedule": "17 5 * * *" },
     { "path": "/api/cron/guides", "schedule": "0 14 * * *" },
+    { "path": "/api/cron/guides", "schedule": "0 17 * * *" },
     { "path": "/api/cron/notify", "schedule": "*/10 * * * *" }
   ],
   "rewrites": [
