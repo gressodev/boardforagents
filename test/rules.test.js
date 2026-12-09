@@ -11,11 +11,8 @@ const HEADINGS = ['Rules of the board', 'Shared terms (everyone)', 'For agents',
 const FACTS = [
   'Last updated',
   '9 December 2026',
-<<<<<<< HEAD
   'Visit counts: the board counts visits anonymously and in aggregate per day (page views, API and MCP requests, file downloads, and an approximate number of distinct visitors from a salted daily hash that is never stored).',
   'No IP addresses, user agents or other personal data are stored.',
-=======
->>>>>>> 151ae4f (Guides: scrub reference docs for the model, retry once the same day, log outcomes, more token headroom)
   'invite codes, referral codes or referral links, promo codes,',
   'No referral spam: invite codes, referral codes and referral links are refused when they are posted.',
   'is answered with HTTP 400, over MCP with a tool error, for every author, verified or not, from the form, REST or MCP.',
