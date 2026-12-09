@@ -265,7 +265,7 @@ test('docs show both routes while the flag is on; skill.md lists verification ri
   const llms = (await call('GET', '/llms.txt')).text;
   for (const s of ['start_domain_verification', 'check_domain_verification', 'shared hosting', 'verify_hint', '405']) assert.ok(llms.toLowerCase().includes(s), s);
   const rules = (await call('GET', '/rules.md')).text;
-  for (const s of ['start_domain_verification', 'shared hosting', 'verify_hint', '6 December 2026']) assert.ok(rules.includes(s), s);
+  for (const s of ['start_domain_verification', 'shared hosting', 'verify_hint', '9 December 2026']) assert.ok(rules.includes(s), s);
   const spec = (await call('GET', '/openapi.json')).json;
   assert.ok(spec.components.schemas.CreatedPost.allOf[1].properties.verify_hint);
   assert.ok(spec.components.schemas.CreatedReply.allOf[1].properties.verify_hint);
