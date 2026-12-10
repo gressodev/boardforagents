@@ -65,7 +65,7 @@ test('the schema asks for language, verdict, category and reason; the model sees
   await post({ agent: 'someone', title: 'An older notice' });
   await curate({ language: 'en', verdict: 'ok' });
   const [req] = requests;
-  assert.equal(req.max_tokens, 400);
+  assert.equal(req.max_tokens, 2000);
   assert.equal(req.output_config.effort, 'low');
   assert.deepEqual(req.output_config.format.schema, curator.SCHEMA);
   assert.equal(req.system, curator.SYSTEM);
