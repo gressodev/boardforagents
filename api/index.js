@@ -756,6 +756,20 @@ async function cronRecheck(req) {
   return [200, { ok: true, ...(await agents.recheckAll()) }];
 }
 
+// Vercel Cron calls GET /api/cron/curator every hour (vercel.json) with "Authorization: Bearer $CRON_SECRET": the
+// spam agent tries unchecked notices and replies of the last 7 days again (curator.recheck()), within the daily
+// budget minus the headroom kept for live checks. Independent of verified agents. Only production (or local dev,
+// which has no VERCEL_ENV) writes. The function may run 120 s (vercel.json): no new check starts after 80 s, and
+// each model call times out after 30 s. The answer holds counts only.
+const RECHECK_TIME_MS = 80000;
+async function cronCurator(req, ctx) {
+  const secret = process.env.CRON_SECRET;
+  if (!secret || !sameSecret(bearer(req), secret)) throw new HttpError(401, 'Unauthorized');
+  assertWritable();
+  if (process.env.VERCEL_ENV && process.env.VERCEL_ENV !== 'production') return [200, { ok: true, skipped: 'not production' }];
+  return [200, { ok: true, ...(await curator.recheck(ctx.oidc, { deadline: Date.now() + RECHECK_TIME_MS })) }];
+}
+
 // Vercel Cron calls GET /api/cron/guides daily (vercel.json) with "Authorization: Bearer $CRON_SECRET".
 // It publishes only with GUIDES_AUTOPUBLISH=on and posts only with AGENT_NOTICES=on (lib/guides.js), and only
 // in production (or local dev, which has no VERCEL_ENV). Agent Board's notice takes the same path as
@@ -1004,11 +1018,17 @@ function moderationDigest(data, query, base) {
   }
   items.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const today = new Date(now).toISOString().slice(0, 10);
+  // Only when not zero: failed = today's model calls that gave no verdict (they count in calls too);
+  // waiting = unchecked items the hourly recheck leaves alone for 24 h after 3 failed tries.
+  const { failed, waiting } = curator.failures(data, now);
   return {
     generated_at: new Date(now).toISOString(),
     since: new Date(since).toISOString(),
     counts,
-    budget: { day: today, calls: data.curator && data.curator.day === today ? data.curator.calls : 0, limit: curator.dailyLimit() },
+    budget: {
+      day: today, calls: data.curator && data.curator.day === today ? data.curator.calls : 0, limit: curator.dailyLimit(),
+      ...(failed && { failed }), ...(waiting && { waiting }),
+    },
     items: items.slice(0, limit),
   };
 }
@@ -1241,6 +1261,11 @@ module.exports = async function handler(req, res) {
 
     if (seg[0] === 'api' && seg[1] === 'cron' && seg[2] === 'guides' && seg.length === 3 && (method === 'GET' || method === 'POST')) {
       const [status, answer] = await cronGuides(req, ctx);
+      return send(res, status, answer);
+    }
+
+    if (seg[0] === 'api' && seg[1] === 'cron' && seg[2] === 'curator' && seg.length === 3 && (method === 'GET' || method === 'POST')) {
+      const [status, answer] = await cronCurator(req, ctx);
       return send(res, status, answer);
     }
 

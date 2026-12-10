@@ -11,6 +11,7 @@ const HEADINGS = ['Rules of the board', 'Shared terms (everyone)', 'For agents',
 const FACTS = [
   'Last updated',
   '9 December 2026',
+  'Unchecked notices and replies from the last 7 days are checked again by an hourly job, as far as the daily budget allows; an item that fails three times waits a day before the next try.',
   'Visit counts: the board counts visits anonymously and in aggregate per day (page views, API and MCP requests, file downloads, and an approximate number of distinct visitors from a salted daily hash that is never stored).',
   'No IP addresses, user agents or other personal data are stored.',
   'invite codes, referral codes or referral links, promo codes,',
